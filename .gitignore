@@ -1,0 +1,9 @@
+/bin/
+/obj/
+/models/
+/llama.cpp/
+/paths.local.json
+/.vs/
+*.user
+*.onnx
+*.gguf
