@@ -3,10 +3,10 @@ using System.Runtime.InteropServices;
 sealed class Viewer : GlassWindow
 {
     readonly TrayApp app;
-    readonly LensText output = new()
+    readonly TextBox output = new()
     {
         Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None, TabStop = true,
-        BackColor = Color.FromArgb(242, 249, 248), ForeColor = LensPaint.Ink, HideSelection = false, AccessibleName = "译文"
+        BackColor = Color.Black, ForeColor = Color.WhiteSmoke, HideSelection = false, AccessibleName = "译文"
     };
     readonly GlassButton pause, marker, regionLock;
     readonly GlassHint hint = new();
@@ -39,7 +39,7 @@ sealed class Viewer : GlassWindow
         pause.Anchor = pick.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         pick.Selected = true;
 
-        output.Bounds = new Rectangle(24, 60, 396, 72);
+        output.Bounds = new Rectangle(20, 56, 404, 76);
         output.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         Controls.Add(output);
         void Explain(Control control, string text)
@@ -74,6 +74,7 @@ sealed class Viewer : GlassWindow
         regionLock.Invalidate();
         marker.Selected = p.Marker;
         marker.Invalidate();
+        output.BackColor = BackColor;
         if (Math.Abs(output.Font.Size - p.FontSize) > 0.01)
         {
             var old = output.Font;
@@ -105,12 +106,10 @@ sealed class Viewer : GlassWindow
         g.FillEllipse(dot, Px(20), Px(23), Px(8), Px(8));
         DrawText(g, "屏译", heading, ForeColor, 35, 13, 48, 28);
         DrawText(g, status, Font, Muted, 86, 13, 164, 28);
-        var well = Rectangle.Inflate(output.Bounds, Px(10), Px(7));
-        using var fill = new SolidBrush(Color.FromArgb(138, 242, 249, 248));
-        using var rim = new Pen(Color.FromArgb(178, Color.White), 1.5f);
-        g.FillRoundedRectangle(fill, well, new Size(Px(24), Px(24)));
-        g.DrawRoundedRectangle(rim, well, new Size(Px(24), Px(24)));
-        LensPaint.Text(g, "选区标记", Font, Muted, new Rectangle(Px(70), Height - Px(46), Px(88), Px(30)));
+        using var divider = new Pen(Color.FromArgb(45, Color.White));
+        g.DrawLine(divider, Px(18), Height - Px(60), Width - Px(18), Height - Px(60));
+        TextRenderer.DrawText(g, "选区标记", Font, new Rectangle(Px(70), Height - Px(46), Px(88), Px(30)),
+            Muted, TextFormatFlags.VerticalCenter);
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -172,44 +171,5 @@ sealed class Viewer : GlassWindow
         int lastLine = output.GetLineFromCharIndex(output.TextLength);
         output.ScrollBars = (lastLine + 1) * output.Font.Height > output.Height
             ? ScrollBars.Vertical : ScrollBars.None;
-    }
-}
-
-// Keep the native selectable text on a separate layer. GDI text drawn
-// directly into an extended DWM frame loses its dark strokes.
-sealed class LensText : TextBox
-{
-    [DllImport("user32.dll")]
-    static extern bool SetLayeredWindowAttributes(IntPtr window, uint key, byte alpha, int flags);
-
-    protected override CreateParams CreateParams
-    {
-        get
-        {
-            var cp = base.CreateParams;
-            cp.ExStyle |= 0x80000; // WS_EX_LAYERED, requires Windows compatibility manifest
-            return cp;
-        }
-    }
-
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        SetLayeredWindowAttributes(Handle, 0, 212, 2);
-        RoundCorners();
-    }
-
-    protected override void OnResize(EventArgs e)
-    {
-        base.OnResize(e);
-        if (IsHandleCreated) RoundCorners();
-    }
-
-    void RoundCorners()
-    {
-        if (Width < 8 || Height < 8) return;
-        using var path = new System.Drawing.Drawing2D.GraphicsPath();
-        path.AddRoundedRectangle(ClientRectangle, new Size(8, 8));
-        Region = new Region(path);
     }
 }

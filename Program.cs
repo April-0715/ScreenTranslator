@@ -38,7 +38,6 @@ sealed class TrayApp : ApplicationContext
 
     public TrayApp()
     {
-        LensPaint.Configure(Options);
         marker.EditStarted += () =>
         {
             resumeAfterEdit = Running;
@@ -101,7 +100,6 @@ sealed class TrayApp : ApplicationContext
         }
         marker.CancelEdit();
         Options = next;
-        LensPaint.Configure(Options);
         session.Speed = Options.Speed;
         settings?.RefreshValues();
         viewer?.ApplyPreferences();

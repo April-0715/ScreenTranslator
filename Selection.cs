@@ -92,7 +92,6 @@ sealed class Selection : Form
             using var border = new Pen(accent, 3);
             g.DrawPath(rim, path);
             g.DrawPath(border, path);
-            if (LensPaint.Motion) LensPaint.Glint(g, path, PointToClient(Cursor.Position), 80, 240);
         }
     }
 }

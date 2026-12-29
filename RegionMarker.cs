@@ -15,7 +15,7 @@ sealed class RegionMarker : Form
     Color accent;
     bool paused, locked, hovered, excluded;
     int inset;
-    Point anchor, pointer;
+    Point anchor;
     Rectangle area, original;
     Grip grip;
     public bool Editing { get; private set; }
@@ -167,7 +167,6 @@ sealed class RegionMarker : Form
     {
         var next = Adjust(original, grip, screen.X - anchor.X, screen.Y - anchor.Y, SystemInformation.VirtualScreen);
         if (next != area) Position(next);
-        pointer = PointToClient(screen);
         hint.Present($"{area.Width} × {area.Height}   ·   Esc 取消", screen);
         Invalidate();
     }
@@ -179,9 +178,10 @@ sealed class RegionMarker : Form
         if (Editing) DragTo(PointToScreen(e.Location));
         else
         {
+            var target = Hit(e.Location);
+            if (hovered && grip == target) return;
             hovered = true;
-            pointer = e.Location;
-            grip = Hit(pointer);
+            grip = target;
             Invalidate();
         }
         Cursor = CursorFor(grip);
@@ -243,8 +243,13 @@ sealed class RegionMarker : Form
         hint.Hide();
         if (!Screen.AllScreens.Any(s => s.Bounds.IntersectsWith(result))) result = original;
         Position(result);
-        pointer = PointToClient(Cursor.Position);
+        var pointer = PointToClient(Cursor.Position);
         hovered = Region?.IsVisible(pointer) == true;
+        if (hovered)
+        {
+            grip = Hit(pointer);
+            Cursor = CursorFor(grip);
+        }
         Invalidate();
         EditEnded?.Invoke(result);
     }
@@ -267,7 +272,6 @@ sealed class RegionMarker : Form
         g.DrawPath(glass, path);
         g.DrawPath(stroke, path);
         if (!active) return;
-        if (LensPaint.Motion) LensPaint.Glint(g, path, pointer, inset * 9, 210);
         foreach (var handle in Handles())
         {
             int d = handle.Grip == grip ? inset : inset - 2;
