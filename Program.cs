@@ -9,7 +9,7 @@ static class Program
         ApplicationConfiguration.Initialize();
         if (!first)
         {
-            MessageBox.Show("屏译已在托盘运行。按 Ctrl + Alt + S 或双击托盘图标框选。", "屏译");
+            MessageBox.Show("屏译已在运行，双击托盘图标即可框选。", "屏译");
             return;
         }
         using var app = new TrayApp();
@@ -21,46 +21,110 @@ sealed class TrayApp : ApplicationContext
 {
     readonly WatchSession session = new();
     readonly NotifyIcon tray;
-    readonly ContextMenuStrip menu = new();
+    readonly RegionMarker marker = new();
+    SettingsWindow? settings;
+    TrayMenu? menu;
     readonly Icon icon = CreateIcon();
     readonly Hotkey hotkey;
     Viewer? viewer;
     Selection? picker;
     Rectangle region;
     bool exiting;
+    public Preferences Options { get; private set; } = Preferences.Load();
+    public bool Running => session.Running;
+    public bool Watching => viewer != null;
+    public bool CanRestore => !Watching && !region.IsEmpty && SystemInformation.VirtualScreen.Contains(region);
+    public bool ShortcutActive => hotkey.Registered;
 
     public TrayApp()
     {
-        hotkey = new Hotkey(SelectArea);
-        menu.Items.Add("框选区域", null, (_, _) => SelectArea());
-        var last = menu.Items.Add("上次区域", null, (_, _) => ShowArea(region));
-        var pause = menu.Items.Add("暂停", null, (_, _) => TogglePause());
-        var stop = menu.Items.Add("停止监控", null, (_, _) => viewer?.Close());
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("退出", null, (_, _) => ExitThread());
-        menu.Opening += (_, _) =>
+        hotkey = new Hotkey(() =>
         {
-            last.Enabled = !region.IsEmpty && viewer == null && Screen.AllScreens.Any(s => s.Bounds.Contains(region));
-            pause.Enabled = stop.Enabled = viewer != null;
-            pause.Text = session.Running ? "暂停" : "继续";
-        };
+            if (settings?.FinishRecording() != true) SelectArea();
+        });
+        hotkey.Bind(Options.Shortcut);
+        session.Speed = Options.Speed;
         tray = new NotifyIcon
         {
-            Icon = icon, Text = "屏译 · Ctrl + Alt + S", Visible = true, ContextMenuStrip = menu
+            Icon = icon, Text = "屏译 · " + Hotkey.Name(Options.Shortcut), Visible = true
+        };
+        tray.MouseClick += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Right || picker != null) return;
+            menu?.Close();
+            menu = new TrayMenu(this);
+            menu.FormClosed += (_, _) => menu = null;
+            menu.OpenAt(Cursor.Position);
         };
         tray.DoubleClick += (_, _) => SelectArea();
         tray.ShowBalloonTip(2500, "屏译", hotkey.Registered
-            ? "按 Ctrl + Alt + S 框选文字，Esc 取消"
-            : "Ctrl + Alt + S 已被占用，双击托盘图标框选", ToolTipIcon.Info);
+            ? $"按 {Hotkey.Name(Options.Shortcut)} 框选文字，Esc 取消"
+            : "快捷键已被占用，请在设置里更换", ToolTipIcon.Info);
     }
 
-    void SelectArea()
+    public void ShowSettings()
+    {
+        if (settings == null)
+        {
+            settings = new SettingsWindow(this);
+            settings.FormClosed += (_, _) => settings = null;
+            if (viewer != null)
+            {
+                var work = Screen.FromControl(viewer).WorkingArea;
+                int x = viewer.Right + 12 + settings.Width <= work.Right
+                    ? viewer.Right + 12 : viewer.Left - settings.Width - 12;
+                if (x >= work.Left && work.Height >= settings.Height)
+                {
+                    settings.StartPosition = FormStartPosition.Manual;
+                    settings.Location = new Point(x, Math.Clamp(viewer.Top, work.Top, work.Bottom - settings.Height));
+                }
+            }
+            settings.Show();
+        }
+        settings.Activate();
+    }
+
+    public void Change(Preferences next)
+    {
+        if (!hotkey.Bind(next.Shortcut) && next.Shortcut != Options.Shortcut)
+        {
+            settings?.Warn("快捷键已被占用，请换一个组合");
+            return;
+        }
+        Options = next;
+        session.Speed = Options.Speed;
+        settings?.RefreshValues();
+        viewer?.ApplyPreferences();
+        UpdateMarker();
+        try { Options.Save(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (settings != null) settings.Warn("无法保存，本次运行仍然生效");
+            else tray.ShowBalloonTip(2000, "屏译", "无法写入本地设置", ToolTipIcon.Warning);
+        }
+    }
+
+    void UpdateMarker()
+    {
+        if (Watching && picker == null && Options.Marker)
+            marker.Mark(region, GlassWindow.Palette[Options.Accent], !Running);
+        else marker.Hide();
+        tray.Text = $"屏译 · {(Watching ? Running ? "监控中" : "已暂停" : "待机")} · {Hotkey.Name(Options.Shortcut)}";
+    }
+
+    public void Restore() => ShowArea(region);
+    public void StopWatching() => viewer?.Close();
+
+    public void SelectArea()
     {
         if (picker != null || exiting) return;
         bool active = session.Running;
+        menu?.Close();
+        settings?.Close();
         session.Pause();
+        marker.Hide();
         viewer?.Hide();
-        using var selection = new Selection();
+        using var selection = new Selection(GlassWindow.Palette[Options.Accent]);
         picker = selection;
         var result = selection.ShowDialog();
         picker = null;
@@ -70,6 +134,7 @@ sealed class TrayApp : ApplicationContext
         {
             viewer.Show();
             if (active) Resume();
+            else UpdateMarker();
         }
     }
 
@@ -78,7 +143,7 @@ sealed class TrayApp : ApplicationContext
         region = area;
         if (viewer == null)
         {
-            viewer = new Viewer(TogglePause, SelectArea);
+            viewer = new Viewer(this);
             viewer.FormClosed += (_, _) => Stop();
         }
         viewer.PlaceNear(region);
@@ -90,33 +155,33 @@ sealed class TrayApp : ApplicationContext
     {
         viewer!.SetRunning(true);
         viewer.Display(new WatchUpdate("识别中…", clear ? "" : null));
-        tray.Text = "屏译 · 监控中 · Ctrl + Alt + S";
         session.Start(region, update =>
         {
             if (update.Failed)
             {
                 session.Pause();
                 viewer.SetRunning(false, retry: true);
-                tray.Text = "屏译 · 已暂停";
+                UpdateMarker();
             }
             viewer.Display(update);
         });
+        UpdateMarker();
     }
 
-    void TogglePause()
+    public void TogglePause()
     {
         if (viewer == null || picker != null) return;
         if (!session.Running) { Resume(); return; }
         session.Pause();
         viewer.SetRunning(false);
-        tray.Text = "屏译 · 已暂停";
+        UpdateMarker();
     }
 
     void Stop()
     {
         _ = session.StopAsync();
         viewer = null;
-        tray.Text = "屏译 · Ctrl + Alt + S";
+        UpdateMarker();
     }
 
     protected override void ExitThreadCore()
@@ -132,7 +197,9 @@ sealed class TrayApp : ApplicationContext
         {
             tray.Dispose();
             hotkey.Dispose();
-            menu.Dispose();
+            menu?.Dispose();
+            settings?.Dispose();
+            marker.Dispose();
             icon.Dispose();
             viewer?.Dispose();
             // The worker never waits for a UI callback.
@@ -166,24 +233,49 @@ sealed class Hotkey : NativeWindow, IDisposable
     static extern bool UnregisterHotKey(IntPtr window, int id);
 
     readonly Action select;
-    public bool Registered { get; }
+    int registeredId;
+    Keys current;
+    public bool Registered => registeredId != 0;
+
+    public static bool Valid(Keys keys)
+    {
+        var key = keys & Keys.KeyCode;
+        return (keys & (Keys.Control | Keys.Alt)) != 0 &&
+            key is >= Keys.A and <= Keys.Z or >= Keys.D0 and <= Keys.D9 or >= Keys.F1 and <= Keys.F12;
+    }
+
+    public static string Name(Keys keys) => new KeysConverter().ConvertToString(keys)!.Replace("+", " + ");
+
+    public bool Bind(Keys keys)
+    {
+        if (Registered && keys == current) return true;
+        int next = registeredId == 1 ? 2 : 1;
+        uint modifiers = 0x4000; // MOD_NOREPEAT
+        if (keys.HasFlag(Keys.Control)) modifiers |= 2;
+        if (keys.HasFlag(Keys.Alt)) modifiers |= 1;
+        if (keys.HasFlag(Keys.Shift)) modifiers |= 4;
+        if (!RegisterHotKey(Handle, next, modifiers, (uint)(keys & Keys.KeyCode))) return false;
+        if (Registered) UnregisterHotKey(Handle, registeredId);
+        current = keys;
+        registeredId = next;
+        return true;
+    }
 
     public Hotkey(Action select)
     {
         this.select = select;
         CreateHandle(new CreateParams { Parent = new IntPtr(-3) }); // HWND_MESSAGE
-        Registered = RegisterHotKey(Handle, 1, 0x4003, (uint)Keys.S); // Ctrl + Alt, no repeat
     }
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == 0x0312 && m.WParam == 1) select();
+        if (m.Msg == 0x0312 && Registered && m.WParam == registeredId) select();
         else base.WndProc(ref m);
     }
 
     public void Dispose()
     {
-        if (Registered) UnregisterHotKey(Handle, 1);
+        if (Registered) UnregisterHotKey(Handle, registeredId);
         DestroyHandle();
     }
 }

@@ -2,13 +2,16 @@ sealed class Selection : Form
 {
     const int MinWidth = 16, MinHeight = 12;
     Point? anchor;
-    Point pointer;
+    readonly GlassHint hint = new();
     Rectangle box;
 
     public Rectangle RegionOnScreen { get; private set; }
 
-    public Selection()
+    readonly Color accent;
+
+    public Selection(Color accent)
     {
+        this.accent = accent;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         Bounds = SystemInformation.VirtualScreen;
@@ -19,13 +22,13 @@ sealed class Selection : Form
         BackColor = Color.FromArgb(5, 10, 19);
         TransparencyKey = Color.Fuchsia;
         Opacity = 0.5;
-        Font = new Font("Microsoft YaHei UI", 10, FontStyle.Bold);
         Shown += (_, _) =>
         {
             Bounds = SystemInformation.VirtualScreen;
-            pointer = PointToClient(Cursor.Position);
             Activate();
+            UpdateBox(PointToClient(Cursor.Position));
         };
+        VisibleChanged += (_, _) => { if (!Visible) hint.Hide(); };
         KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) Close(); };
         MouseDown += (_, e) =>
         {
@@ -49,6 +52,7 @@ sealed class Selection : Form
             {
                 anchor = null;
                 box = Rectangle.Empty;
+                UpdateBox(e.Location);
                 Invalidate();
             }
         };
@@ -56,11 +60,20 @@ sealed class Selection : Form
 
     void UpdateBox(Point p)
     {
-        pointer = p;
         if (anchor is Point a)
+        {
+            var old = box;
             box = Rectangle.FromLTRB(Math.Min(p.X, a.X), Math.Min(p.Y, a.Y),
                 Math.Max(p.X, a.X), Math.Max(p.Y, a.Y));
-        Invalidate();
+            Invalidate(Rectangle.Inflate(old.IsEmpty ? box : Rectangle.Union(old, box), 4, 4));
+        }
+        hint.Present(anchor == null ? "拖动框选文字  ·  Esc 取消" : $"{box.Width} × {box.Height}", PointToScreen(p));
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) hint.Dispose();
+        base.Dispose(disposing);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -69,17 +82,9 @@ sealed class Selection : Form
         if (anchor != null)
         {
             e.Graphics.FillRectangle(Brushes.Fuchsia, box);
-            using var border = new Pen(Color.MediumSpringGreen, 3);
-            e.Graphics.DrawRectangle(border, box);
+            using var border = new Pen(accent, 3);
+            int radius = Math.Min(12, Math.Min(box.Width, box.Height) / 2);
+            if (radius > 0) e.Graphics.DrawRoundedRectangle(border, box, new Size(radius, radius));
         }
-        string hint = anchor == null ? "拖动框选文字  ·  Esc 取消" : $"{box.Width} × {box.Height}";
-        var size = TextRenderer.MeasureText(hint, Font) + new Size(18, 10);
-        var screen = RectangleToClient(Screen.FromPoint(PointToScreen(pointer)).Bounds);
-        int x = Math.Min(pointer.X + 16, screen.Right - size.Width);
-        int y = pointer.Y + size.Height + 24 < screen.Bottom ? pointer.Y + 20 : pointer.Y - size.Height - 16;
-        var badge = new Rectangle(x, y, size.Width, size.Height);
-        e.Graphics.FillRectangle(Brushes.Black, badge);
-        TextRenderer.DrawText(e.Graphics, hint, Font, badge, Color.White,
-            TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
     }
 }

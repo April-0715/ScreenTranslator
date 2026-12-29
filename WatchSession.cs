@@ -13,6 +13,7 @@ sealed class WatchSession
     Ocr? ocr;
     Translator? translator;
 
+    public volatile int Speed = 1;
     public bool Running => active != null;
 
     public void Start(Rectangle region, Action<WatchUpdate> display)
@@ -109,7 +110,13 @@ sealed class WatchSession
                     pending = TranslateAsync(line, progress, request.Token);
                 }
                 if (pending.IsFaulted || pending.IsCanceled) await pending;
-                int remaining = capture.IntervalMs - (int)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                int interval = Speed switch
+                {
+                    0 => capture.IntervalMs * 2,
+                    2 => Math.Min(120, capture.IntervalMs),
+                    _ => capture.IntervalMs
+                };
+                int remaining = interval - (int)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 await Task.Delay(Math.Max(30, remaining), token);
             }
         }

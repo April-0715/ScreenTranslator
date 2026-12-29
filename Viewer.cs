@@ -1,86 +1,107 @@
 using System.Runtime.InteropServices;
 
-sealed class Viewer : Form
+sealed class Viewer : GlassWindow
 {
-    [DllImport("user32.dll")]
-    static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
-    [DllImport("dwmapi.dll")]
-    static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
-
-    static readonly Color Surface = Color.FromArgb(28, 33, 42);
-    static readonly Color Mint = Color.FromArgb(125, 230, 199);
-    static readonly Color Muted = Color.FromArgb(174, 188, 205);
+    readonly TrayApp app;
     readonly TextBox output = new()
     {
-        Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None,
-        BackColor = Surface, ForeColor = Color.WhiteSmoke, HideSelection = false,
-        Font = new Font("Microsoft YaHei UI", 13), AccessibleName = "译文"
+        Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None, TabStop = true,
+        BackColor = Color.Black, ForeColor = Color.WhiteSmoke, HideSelection = false, AccessibleName = "译文"
     };
-    readonly Label status = new()
-    {
-        Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true,
-        ForeColor = Mint, Margin = Padding.Empty
-    };
-    readonly Button pause;
-    readonly ToolTip tips = new();
+    readonly GlassButton pause, marker;
+    readonly GlassHint hint = new();
+    readonly Font heading = new("Microsoft YaHei UI", 10, FontStyle.Bold);
+    string status = "";
+    string original = "";
+    bool failed;
 
     protected override bool ShowWithoutActivation => true;
 
-    public Viewer(Action toggle, Action pick)
+    public Viewer(TrayApp app)
     {
+        this.app = app;
         Text = "屏译";
-        FormBorderStyle = FormBorderStyle.SizableToolWindow;
-        StartPosition = FormStartPosition.Manual;
-        ShowInTaskbar = false;
-        TopMost = true;
-        BackColor = Surface;
-        ForeColor = Color.WhiteSmoke;
-        Font = new Font("Microsoft YaHei UI", 9);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        AutoScaleDimensions = new SizeF(96, 96);
-        Padding = new Padding(14, 10, 14, 12);
-        ClientSize = new Size(420, 132);
-        MinimumSize = new Size(340, 150);
+        Resizable = true;
+        ClientSize = new Size(444, 196);
+        MinimumSize = new Size(365, 173);
 
-        var bar = new TableLayoutPanel
-        {
-            ColumnCount = 3, RowCount = 1, Dock = DockStyle.Bottom, Height = 44,
-            Padding = new Padding(0, 12, 0, 0)
-        };
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 72));
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 94));
-        pause = MakeButton("暂停", toggle);
-        bar.Paint += (_, e) =>
-        {
-            using var line = new Pen(Color.FromArgb(50, 59, 71));
-            e.Graphics.DrawLine(line, 0, 0, bar.Width, 0);
-        };
-        status.Padding = new Padding(16, 0, 0, 0);
-        status.Paint += (_, e) =>
-        {
-            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using var brush = new SolidBrush(status.ForeColor);
-            int size = LogicalToDeviceUnits(7);
-            e.Graphics.FillEllipse(brush, 2, (status.Height - size) / 2, size, size);
-        };
-        bar.Controls.Add(status, 0, 0);
-        bar.Controls.Add(pause, 1, 0);
-        bar.Controls.Add(MakeButton("重选区域", pick), 2, 0);
+        var settings = AddButton("设置", new(352, 11, 34, 32), app.ShowSettings, "\uE713");
+        var close = AddButton("关闭", new(394, 11, 34, 32), Close, "\uE711");
+        settings.Anchor = close.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        marker = new GlassButton { IsSwitch = true, Text = "显示选区标记", AccessibleName = "显示选区标记",
+            Bounds = new Rectangle(18, 152, 44, 26), Anchor = AnchorStyles.Left | AnchorStyles.Bottom };
+        marker.Click += (_, _) => app.Change(app.Options with { Marker = !app.Options.Marker });
+        Controls.Add(marker);
+        pause = AddButton("暂停", new(242, 147, 80, 36), app.TogglePause);
+        var pick = AddButton("重选区域", new(330, 147, 98, 36), app.SelectArea);
+        pause.Anchor = pick.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+        pick.Selected = true;
+
+        output.Bounds = new Rectangle(20, 56, 404, 76);
+        output.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         Controls.Add(output);
-        Controls.Add(bar);
-        tips.SetToolTip(output, "Ctrl + C 复制选中内容，未选中时复制全文。Ctrl + 滚轮调整字号。");
+        void Explain(Control control, string text)
+        {
+            control.MouseHover += (_, _) => hint.Present(text, Cursor.Position, 2300);
+            control.MouseLeave += (_, _) => hint.Hide();
+        }
+        Explain(settings, "设置");
+        Explain(close, "停止监控并关闭");
+        Explain(output, "Ctrl + C 复制  ·  Ctrl + 滚轮调整字号");
+        VisibleChanged += (_, _) => { if (!Visible) hint.Hide(); };
         output.MouseWheel += (_, e) =>
         {
             if (ModifierKeys != Keys.Control) return;
             if (e is HandledMouseEventArgs wheel) wheel.Handled = true;
-            int size = Math.Clamp((int)output.Font.Size + Math.Sign(e.Delta), 10, 24);
-            var old = output.Font;
-            output.Font = new Font(old.FontFamily, size);
-            old.Dispose();
-            UpdateScrollBar();
+            int size = Math.Clamp(app.Options.FontSize + Math.Sign(e.Delta), 10, 24);
+            if (size != app.Options.FontSize) app.Change(app.Options with { FontSize = size });
         };
         output.Resize += (_, _) => UpdateScrollBar();
+        ApplyPreferences();
+    }
+
+    public void ApplyPreferences()
+    {
+        var p = app.Options;
+        TopMost = p.Pinned;
+        marker.Selected = p.Marker;
+        marker.Invalidate();
+        output.BackColor = BackColor;
+        if (Math.Abs(output.Font.Size - p.FontSize) > 0.01)
+        {
+            var old = output.Font;
+            output.Font = new Font("Microsoft YaHei UI", p.FontSize);
+            if (old != Font) old.Dispose();
+        }
+        output.TextAlign = p.Centered ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+        RenderTranslation();
+    }
+
+    void RenderTranslation()
+    {
+        string text = app.Options.SmartLayout && !failed ? TranslationLayout.Format(original) : original;
+        text = text.ReplaceLineEndings("\r\n");
+        if (output.Text != text)
+        {
+            output.Text = text;
+            output.SelectionStart = 0;
+        }
+        UpdateScrollBar();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using var dot = new SolidBrush(failed ? Color.Salmon : app.Running ? Mint : Muted);
+        g.FillEllipse(dot, Px(20), Px(23), Px(8), Px(8));
+        DrawText(g, "屏译", heading, ForeColor, 35, 13, 48, 28);
+        DrawText(g, status, Font, Muted, 86, 13, 164, 28);
+        using var divider = new Pen(Color.FromArgb(45, Color.White));
+        g.DrawLine(divider, Px(18), Height - Px(60), Width - Px(18), Height - Px(60));
+        TextRenderer.DrawText(g, "选区标记", Font, new Rectangle(Px(70), Height - Px(46), Px(88), Px(30)),
+            Muted, TextFormatFlags.VerticalCenter);
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -90,38 +111,21 @@ sealed class Viewer : Form
         try
         {
             Clipboard.SetText(output.SelectionLength > 0 ? output.SelectedText : output.Text);
-            tips.Show("已复制", output, 4, 4, 900);
+            hint.Present("已复制", PointToScreen(output.Location), 900);
         }
-        catch (ExternalException) { tips.Show("剪贴板正忙，请重试", output, 4, 4, 1200); }
+        catch (ExternalException) { hint.Present("剪贴板正忙，请重试", PointToScreen(output.Location), 1200); }
         return true;
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) tips.Dispose();
-        base.Dispose(disposing);
-    }
-
-    static Button MakeButton(string text, Action action)
-    {
-        var button = new Button
+        if (disposing)
         {
-            Text = text, Dock = DockStyle.Fill, Margin = new Padding(8, 0, 0, 0),
-            FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(49, 57, 71),
-            ForeColor = Color.WhiteSmoke, Cursor = Cursors.Hand
-        };
-        button.FlatAppearance.BorderSize = 0;
-        button.Click += (_, _) => action();
-        return button;
-    }
-
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        int dark = 1, color = ColorTranslator.ToWin32(Surface);
-        DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
-        DwmSetWindowAttribute(Handle, 35, ref color, sizeof(int));
-        SetWindowDisplayAffinity(Handle, 0x11); // WDA_EXCLUDEFROMCAPTURE
+            hint.Dispose();
+            heading.Dispose();
+            if (output.Font != Font) output.Font.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     public void PlaceNear(Rectangle region)
@@ -137,25 +141,24 @@ sealed class Viewer : Form
     public void SetRunning(bool running, bool retry = false)
     {
         pause.Text = running ? "暂停" : retry ? "重试" : "继续";
-        pause.BackColor = running ? Color.FromArgb(49, 57, 71) : Mint;
-        pause.ForeColor = running ? Color.WhiteSmoke : Surface;
-        pause.FlatAppearance.MouseOverBackColor = running ? Color.FromArgb(62, 77, 94) : Color.FromArgb(171, 244, 220);
+        pause.Selected = !running;
+        pause.Invalidate();
         if (!running) Display(new WatchUpdate("已暂停"));
     }
 
     public void Display(WatchUpdate update)
     {
-        status.ForeColor = update.Failed ? Color.Salmon : update.Status == "监控中" ? Mint : Muted;
-        status.Text = update.Status;
-        if (update.Text == null || update.Text == output.Text) return;
-        output.Text = update.Text;
-        output.SelectionStart = 0;
-        UpdateScrollBar();
+        status = update.Status;
+        failed = update.Failed;
+        Invalidate();
+        if (update.Text == null) return;
+        original = update.Text;
+        RenderTranslation();
     }
 
     void UpdateScrollBar()
     {
-        if (!output.IsHandleCreated || output.Width < 1) return;
+        if (!output.IsHandleCreated || output.RecreatingHandle || output.Width < 1) return;
         int lastLine = output.GetLineFromCharIndex(output.TextLength);
         output.ScrollBars = (lastLine + 1) * output.Font.Height > output.Height
             ? ScrollBars.Vertical : ScrollBars.None;
