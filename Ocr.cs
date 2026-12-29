@@ -1,26 +1,48 @@
 using System.Drawing.Imaging;
+using System.Numerics.Tensors;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
-using YamlDotNet.RepresentationModel;
+using YamlDotNet.Core;
+using YamlDotNet.Core.Events;
 
 sealed class Ocr : IDisposable
 {
     readonly InferenceSession detector, reader;
     readonly string[] alphabet;
+    // Only the sampler calls Read. Both networks can share the same input storage.
+    float[] values = [];
+    byte[] pixels = [];
+
     public Ocr()
     {
         string root = Path.Combine(AppContext.BaseDirectory, "models/ocr");
         using var file = File.OpenText(Path.Combine(root, "rec/inference.yml"));
-        var yaml = new YamlStream();
-        yaml.Load(file);
-        var dict = (YamlSequenceNode)yaml.Documents[0].RootNode["PostProcess"]["character_dict"];
-        alphabet = ["", .. dict.Children.Select(node => ((YamlScalarNode)node).Value!), " "];
-        using var options = new SessionOptions { IntraOpNumThreads = 3, InterOpNumThreads = 1 };
+        alphabet = ReadAlphabet(file);
+        using var options = new SessionOptions { IntraOpNumThreads = 2, InterOpNumThreads = 1 };
+        options.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
         detector = new(Path.Combine(root, "det/inference.onnx"), options);
         try { reader = new(Path.Combine(root, "rec/inference.onnx"), options); }
         catch { detector.Dispose(); throw; }
+    }
+
+    // Stream the large character list, keeping quoted punctuation and Unicode intact.
+    static string[] ReadAlphabet(TextReader file)
+    {
+        var parser = new Parser(file);
+        while (parser.MoveNext())
+        {
+            if (parser.Current is not Scalar { Value: "character_dict" }) continue;
+            parser.MoveNext();
+            parser.Consume<SequenceStart>();
+            var symbols = new List<string> { "" }; // CTC blank
+            while (parser.TryConsume<Scalar>(out var symbol)) symbols.Add(symbol.Value);
+            parser.Consume<SequenceEnd>();
+            symbols.Add(" ");
+            return symbols.ToArray();
+        }
+        throw new InvalidDataException("识别字典缺失，请检查 models/ocr/rec/inference.yml。");
     }
 
     public void Dispose()
@@ -29,47 +51,49 @@ sealed class Ocr : IDisposable
         reader.Dispose();
     }
 
-    public static byte[] Pixels(Bitmap source, Rectangle crop, int width, int height)
+    DenseTensor<float> Input(Bitmap frame, Rectangle crop, int width, int height, bool detect)
     {
+        int stride = detect ? width : Math.Max(width, 320);
+        int plane = height * stride;
+        if (values.Length < plane * 3) values = new float[plane * 3];
+        if (pixels.Length < width * height * 4) pixels = new byte[width * height * 4];
+        if (width != stride) Array.Clear(values, 0, plane * 3);
+
         using var image = new Bitmap(width, height, PixelFormat.Format32bppRgb);
+        var bounds = new Rectangle(0, 0, width, height);
         using (var g = Graphics.FromImage(image))
         {
             g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
-            g.DrawImage(source, new Rectangle(0, 0, width, height), crop, GraphicsUnit.Pixel);
+            g.DrawImage(frame, bounds, crop, GraphicsUnit.Pixel);
         }
-        var data = image.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, image.PixelFormat);
-        var bytes = new byte[width * height * 4];
-        Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
-        image.UnlockBits(data);
-        return bytes;
-    }
+        var data = image.LockBits(bounds, ImageLockMode.ReadOnly, image.PixelFormat);
+        try { Marshal.Copy(data.Scan0, pixels, 0, width * height * 4); }
+        finally { image.UnlockBits(data); }
 
-    static DenseTensor<float> Input(Bitmap frame, Rectangle crop, int width, int height, bool detect)
-    {
-        int stride = detect ? width : Math.Max(width, 320);
-        var input = new DenseTensor<float>(new[] { 1, 3, height, stride });
-        var pixels = Pixels(frame, crop, width, height);
-        float[] mean = detect ? [0.485f, 0.456f, 0.406f] : [0.5f, 0.5f, 0.5f];
-        float[] std = detect ? [0.229f, 0.224f, 0.225f] : [0.5f, 0.5f, 0.5f];
-        var buffer = input.Buffer.Span;
+        ReadOnlySpan<float> mean = detect ? [0.485f, 0.456f, 0.406f] : [0.5f, 0.5f, 0.5f];
+        ReadOnlySpan<float> std = detect ? [0.229f, 0.224f, 0.225f] : [0.5f, 0.5f, 0.5f];
         for (int c = 0; c < 3; c++)
+        {
+            float scale = 1f / (255 * std[c]), bias = mean[c] / std[c];
             for (int y = 0; y < height; y++)
                 for (int x = 0; x < width; x++)
-                    buffer[(c * height + y) * stride + x] =
-                        (pixels[(y * width + x) * 4 + c] / 255f - mean[c]) / std[c];
-        return input;
+                    values[c * plane + y * stride + x] = pixels[(y * width + x) * 4 + c] * scale - bias;
+        }
+        return new DenseTensor<float>(values.AsMemory(0, 3 * plane), [1, 3, height, stride]);
     }
 
     // Horizontal DB regions: flood-fill the probability map and expand the shrunken text cores.
-    static List<Rectangle> Boxes(float[] map, int w, int h, Size original)
+    static List<Rectangle> Boxes(Memory<float> probabilities, int w, int h, Size original)
     {
+        var map = probabilities.Span;
         var boxes = new List<Rectangle>();
         var queue = new Queue<int>();
         void Add(int i)
         {
-            if (map[i] < 0.3f) return;
+            ref float value = ref probabilities.Span[i];
+            if (value < 0.3f) return;
             queue.Enqueue(i);
-            map[i] = -map[i];
+            value = -value;
         }
         for (int start = 0; start < map.Length; start++)
         {
@@ -117,12 +141,17 @@ sealed class Ocr : IDisposable
 
     public string Read(Bitmap frame, CancellationToken token)
     {
-        double scale = Math.Min(2, 1280.0 / Math.Max(frame.Width, frame.Height));
+        token.ThrowIfCancellationRequested();
+        double scale = Math.Min(frame.Height < 80 ? 2 : 1.25, 1280.0 / Math.Max(frame.Width, frame.Height));
         int Align(int size) => Math.Max(32, (int)Math.Round(size * scale / 32) * 32);
         int w = Align(frame.Width), h = Align(frame.Height);
         var input = Input(frame, new Rectangle(Point.Empty, frame.Size), w, h, true);
-        using var result = detector.Run([NamedOnnxValue.CreateFromTensor(detector.InputNames[0], input)]);
-        var boxes = Boxes(result.First().AsTensor<float>().ToArray(), w, h, frame.Size);
+        List<Rectangle> boxes;
+        using (var result = detector.Run([NamedOnnxValue.CreateFromTensor(detector.InputNames[0], input)]))
+        {
+            var map = (DenseTensor<float>)result.First().AsTensor<float>();
+            boxes = Boxes(map.Buffer, w, h, frame.Size);
+        }
         var lines = new List<string>();
         foreach (var box in boxes.OrderBy(b => b.Top / 12).ThenBy(b => b.Left))
         {
@@ -139,9 +168,7 @@ sealed class Ocr : IDisposable
             for (int t = 0; t < output.Dimensions[1]; t++)
             {
                 var row = output.Buffer.Span.Slice(t * classes, classes);
-                int best = 0;
-                for (int j = 1; j < classes; j++)
-                    if (row[j] > row[best]) best = j;
+                int best = TensorPrimitives.IndexOfMax(row);
                 if (best != 0 && best != last)
                 {
                     line.Append(alphabet[best]);

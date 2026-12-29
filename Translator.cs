@@ -31,14 +31,22 @@ sealed class Translator : IDisposable
         if (process is null || process.HasExited)
         {
             ready = false;
+            if (!File.Exists(Server))
+                throw new FileNotFoundException($"找不到 llama-server.exe，请检查 paths.local.json。\n{Server}");
             if (!File.Exists(Model) || new FileInfo(Model).Length != 573126848)
-                throw new IOException("PLaMo 模型缺失或下载未完成");
+                throw new IOException($"PLaMo 模型缺失或下载未完成。\n{Model}");
             if (IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(ep => ep.Port == 8081))
                 throw new IOException("8081 端口已占用，请释放后继续");
             process?.Dispose();
-            process = Process.Start(new ProcessStartInfo(Server,
-                $"-m \"{Model}\" --host 127.0.0.1 --port 8081 --alias plamo-3-translate --jinja --no-prefill-assistant -c 4096 -np 1 -ngl 99")
+            // One short translation at a time. Keep only the active slot's KV cache.
+            process = Process.Start(new ProcessStartInfo(Server)
             {
+                ArgumentList =
+                {
+                    "-m", Model, "--host", "127.0.0.1", "--port", "8081", "--alias", "plamo-3-translate",
+                    "--jinja", "--no-prefill-assistant", "-c", "4096", "-np", "1", "-ngl", "99",
+                    "-b", "256", "-ub", "128", "--poll", "0", "--threads-http", "2", "--no-ui", "--cache-ram", "0"
+                },
                 UseShellExecute = false, CreateNoWindow = true,
                 WorkingDirectory = Path.GetDirectoryName(Server)!
             })!;
@@ -60,6 +68,7 @@ sealed class Translator : IDisposable
 
     public async Task<string> Translate(string source, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         await Start(token);
         using var response = await http.PostAsJsonAsync("v1/chat/completions", new
         {
@@ -68,10 +77,15 @@ sealed class Translator : IDisposable
             chat_template_kwargs = new { target_lang = "zh-hans" },
             temperature = 0, max_tokens = 768
         }, token);
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+            throw new HttpRequestException($"翻译服务返回 {(int)response.StatusCode}，请重试。");
         using var json = await response.Content.ReadFromJsonAsync<JsonDocument>(token);
-        return json!.RootElement.GetProperty("choices")[0].GetProperty("message")
-            .GetProperty("content").GetString()!.Trim();
+        var choice = json!.RootElement.GetProperty("choices")[0];
+        var text = choice.GetProperty("message").GetProperty("content").GetString()?.Trim();
+        if (choice.TryGetProperty("finish_reason", out var reason) && reason.GetString() == "length")
+            throw new InvalidDataException("译文超过长度限制，请缩小选区。");
+        if (string.IsNullOrEmpty(text)) throw new InvalidDataException("未获得译文，请重试。");
+        return text;
     }
 
     public void Dispose()

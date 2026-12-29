@@ -6,234 +6,184 @@ static class Program
     static void Main()
     {
         using var mutex = new Mutex(true, @"Local\ScreenTranslatorPP5", out bool first);
-        if (!first) { MessageBox.Show("屏译已在托盘运行。按 Ctrl + Alt + S 框选。"); return; }
         ApplicationConfiguration.Initialize();
-        using var window = new Viewer();
-        Application.Run();
+        if (!first)
+        {
+            MessageBox.Show("屏译已在托盘运行。按 Ctrl + Alt + S 或双击托盘图标框选。", "屏译");
+            return;
+        }
+        using var app = new TrayApp();
+        Application.Run(app);
     }
 }
 
-sealed class Viewer : Form
+sealed class TrayApp : ApplicationContext
 {
-    [DllImport("user32.dll")]
-    static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
-    [DllImport("user32.dll")]
-    static extern bool UnregisterHotKey(IntPtr window, int id);
-    [DllImport("user32.dll")]
-    static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
-
+    readonly WatchSession session = new();
     readonly NotifyIcon tray;
-    readonly TextBox output = new()
-    {
-        Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None,
-        ScrollBars = ScrollBars.Vertical, BackColor = Color.White, ForeColor = Color.FromArgb(24, 38, 55),
-        Font = new Font("Microsoft YaHei UI", 13)
-    };
-    readonly Button pause = new() { Text = "暂停", AutoSize = true, FlatStyle = FlatStyle.System };
-    readonly System.Windows.Forms.Timer timer = new() { Interval = 250 };
+    readonly ContextMenuStrip menu = new();
+    readonly Icon icon = CreateIcon();
+    readonly Hotkey hotkey;
+    Viewer? viewer;
+    Selection? picker;
     Rectangle region;
-    bool selecting, busy, exiting;
-    byte[]? previous;
-    string? source;
-    CancellationTokenSource? monitoring, request;
-    Task<Ocr>? model;
-    Translator? translator;
+    bool exiting;
 
-    public Viewer()
+    public TrayApp()
     {
-        Text = "屏译";
-        FormBorderStyle = FormBorderStyle.SizableToolWindow;
-        TopMost = true;
-        ShowInTaskbar = false;
-        StartPosition = FormStartPosition.Manual;
-        BackColor = Color.White;
-        Padding = new Padding(12);
-        ClientSize = new Size(430, 152);
-        MinimumSize = new Size(280, 150);
-        var controls = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };
-        var pick = new Button { Text = "重选区域", AutoSize = true, FlatStyle = FlatStyle.System };
-        pick.Click += (_, _) => SelectArea();
-        pause.Click += (_, _) => { if (monitoring == null) ResumeWatch(); else PauseWatch(); };
-        controls.Controls.AddRange([pick, pause]);
-        Controls.Add(output);
-        Controls.Add(controls);
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("框选区域    Ctrl + Alt + S", null, (_, _) => SelectArea());
-        menu.Items.Add("停止监控", null, (_, _) => StopWatch());
-        menu.Items.Add("退出", null, (_, _) => { exiting = true; StopWatch(); Application.ExitThread(); });
+        hotkey = new Hotkey(SelectArea);
+        menu.Items.Add("框选区域", null, (_, _) => SelectArea());
+        var last = menu.Items.Add("上次区域", null, (_, _) => ShowArea(region));
+        var pause = menu.Items.Add("暂停", null, (_, _) => TogglePause());
+        var stop = menu.Items.Add("停止监控", null, (_, _) => viewer?.Close());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("退出", null, (_, _) => ExitThread());
+        menu.Opening += (_, _) =>
+        {
+            last.Enabled = !region.IsEmpty && viewer == null && Screen.AllScreens.Any(s => s.Bounds.Contains(region));
+            pause.Enabled = stop.Enabled = viewer != null;
+            pause.Text = session.Running ? "暂停" : "继续";
+        };
         tray = new NotifyIcon
         {
-            Icon = SystemIcons.Information, Text = "屏译 · Ctrl + Alt + S", Visible = true, ContextMenuStrip = menu
+            Icon = icon, Text = "屏译 · Ctrl + Alt + S", Visible = true, ContextMenuStrip = menu
         };
         tray.DoubleClick += (_, _) => SelectArea();
-        timer.Tick += (_, _) => Sample();
-        bool registered = RegisterHotKey(Handle, 1, 0x4003, (uint)Keys.S);
-        SetWindowDisplayAffinity(Handle, 0x11);
-        tray.ShowBalloonTip(3000, "屏译", registered ? "按 Ctrl + Alt + S 框选翻译区域" : "热键被占用，双击托盘图标框选", ToolTipIcon.Info);
+        tray.ShowBalloonTip(2500, "屏译", hotkey.Registered
+            ? "按 Ctrl + Alt + S 框选文字，Esc 取消"
+            : "Ctrl + Alt + S 已被占用，双击托盘图标框选", ToolTipIcon.Info);
     }
 
-    protected override void WndProc(ref Message m)
+    void SelectArea()
     {
-        if (m.Msg == 0x312) { BeginInvoke(SelectArea); return; }
-        base.WndProc(ref m);
-    }
-
-    protected override void OnFormClosing(FormClosingEventArgs e)
-    {
-        if (!exiting && e.CloseReason == CloseReason.UserClosing)
+        if (picker != null || exiting) return;
+        bool active = session.Running;
+        session.Pause();
+        viewer?.Hide();
+        using var selection = new Selection();
+        picker = selection;
+        var result = selection.ShowDialog();
+        picker = null;
+        if (exiting) return;
+        if (result == DialogResult.OK) ShowArea(selection.RegionOnScreen);
+        else if (viewer != null)
         {
-            e.Cancel = true;
-            StopWatch();
+            viewer.Show();
+            if (active) Resume();
         }
-        base.OnFormClosing(e);
+    }
+
+    void ShowArea(Rectangle area)
+    {
+        region = area;
+        if (viewer == null)
+        {
+            viewer = new Viewer(TogglePause, SelectArea);
+            viewer.FormClosed += (_, _) => Stop();
+        }
+        viewer.PlaceNear(region);
+        viewer.Show();
+        Resume(clear: true);
+    }
+
+    void Resume(bool clear = false)
+    {
+        viewer!.SetRunning(true);
+        viewer.Display(new WatchUpdate("识别中…", clear ? "" : null));
+        tray.Text = "屏译 · 监控中 · Ctrl + Alt + S";
+        session.Start(region, update =>
+        {
+            if (update.Failed)
+            {
+                session.Pause();
+                viewer.SetRunning(false, retry: true);
+                tray.Text = "屏译 · 已暂停";
+            }
+            viewer.Display(update);
+        });
+    }
+
+    void TogglePause()
+    {
+        if (viewer == null || picker != null) return;
+        if (!session.Running) { Resume(); return; }
+        session.Pause();
+        viewer.SetRunning(false);
+        tray.Text = "屏译 · 已暂停";
+    }
+
+    void Stop()
+    {
+        _ = session.StopAsync();
+        viewer = null;
+        tray.Text = "屏译 · Ctrl + Alt + S";
+    }
+
+    protected override void ExitThreadCore()
+    {
+        exiting = true;
+        picker?.Close();
+        base.ExitThreadCore();
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
-            if (IsHandleCreated) UnregisterHotKey(Handle, 1);
-            StopWatch();
             tray.Dispose();
-            timer.Dispose();
+            hotkey.Dispose();
+            menu.Dispose();
+            icon.Dispose();
+            viewer?.Dispose();
+            // The worker never waits for a UI callback.
+            session.StopAsync().GetAwaiter().GetResult();
         }
         base.Dispose(disposing);
     }
 
-    void SelectArea()
+    [DllImport("user32.dll")]
+    static extern bool DestroyIcon(IntPtr handle);
+
+    static Icon CreateIcon()
     {
-        if (selecting) return;
-        selecting = true;
-        bool active = monitoring != null;
-        PauseWatch();
-        Hide();
-        using var picker = new Selection();
-        bool selected = picker.ShowDialog() == DialogResult.OK;
-        selecting = false;
-        if (selected)
-        {
-            region = picker.RegionOnScreen;
-            var area = Screen.FromRectangle(region).WorkingArea;
-            int x = Math.Clamp(region.Left, area.Left, Math.Max(area.Left, area.Right - Width));
-            int y = Math.Clamp(region.Top, area.Top, Math.Max(area.Top, area.Bottom - Height));
-            Point[] options = [new(x, region.Bottom + 10), new(x, region.Top - Height - 10),
-                new(region.Right + 10, y), new(region.Left - Width - 10, y)];
-            Location = options.FirstOrDefault(p => area.Contains(new Rectangle(p, Size)), area.Location);
-        }
-        if (region.IsEmpty) return;
-        Show();
-        if (selected || active) ResumeWatch();
+        using var bitmap = new Bitmap(32, 32);
+        using var g = Graphics.FromImage(bitmap);
+        g.Clear(Color.FromArgb(14, 119, 104));
+        using var font = new Font("Microsoft YaHei UI", 24, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        g.DrawString("译", font, Brushes.White, new Rectangle(0, 0, 32, 32), format);
+        var handle = bitmap.GetHicon();
+        try { return (Icon)Icon.FromHandle(handle).Clone(); }
+        finally { DestroyIcon(handle); }
+    }
+}
+
+sealed class Hotkey : NativeWindow, IDisposable
+{
+    [DllImport("user32.dll")]
+    static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")]
+    static extern bool UnregisterHotKey(IntPtr window, int id);
+
+    readonly Action select;
+    public bool Registered { get; }
+
+    public Hotkey(Action select)
+    {
+        this.select = select;
+        CreateHandle(new CreateParams { Parent = new IntPtr(-3) }); // HWND_MESSAGE
+        Registered = RegisterHotKey(Handle, 1, 0x4003, (uint)Keys.S); // Ctrl + Alt, no repeat
     }
 
-    void PauseWatch()
+    protected override void WndProc(ref Message m)
     {
-        timer.Stop();
-        monitoring?.Cancel();
-        monitoring?.Dispose();
-        monitoring = null;
-        request?.Cancel();
-        pause.Text = "继续";
-        Text = "屏译 · 已暂停";
+        if (m.Msg == 0x0312 && m.WParam == 1) select();
+        else base.WndProc(ref m);
     }
 
-    void StopWatch()
+    public void Dispose()
     {
-        PauseWatch();
-        region = Rectangle.Empty;
-        Hide();
-        translator?.Dispose();
-        translator = null;
-        var old = model;
-        model = null;
-        if (old != null) _ = ReleaseAfterRead(old, currentRead);
-    }
-
-    Task currentRead = Task.CompletedTask;
-    static async Task ReleaseAfterRead(Task<Ocr> old, Task read)
-    {
-        try { await read.ConfigureAwait(false); }
-        catch (Exception) { /* The sampling loop reports failures. */ }
-        if (old.IsCompletedSuccessfully) old.Result.Dispose();
-    }
-
-    void ResumeWatch()
-    {
-        monitoring = new();
-        previous = null;
-        source = null;
-        pause.Text = "暂停";
-        Text = "屏译";
-        output.Text = "正在识别…";
-        timer.Start();
-        Sample();
-    }
-
-    static bool Changed(byte[] a, byte[] b)
-    {
-        int changes = 0;
-        for (int i = 0; i < a.Length; i += 4)
-        {
-            int delta = a[i] - b[i] + 2 * (a[i + 1] - b[i + 1]) + a[i + 2] - b[i + 2];
-            if (Math.Abs(delta) > 32 && ++changes >= 3) return true;
-        }
-        return false;
-    }
-
-    async void Sample()
-    {
-        if (busy || monitoring == null) return;
-        busy = true;
-        var token = monitoring.Token;
-        try
-        {
-            using var frame = new Bitmap(region.Width, region.Height);
-            using (var g = Graphics.FromImage(frame))
-                g.CopyFromScreen(region.Location, Point.Empty, region.Size);
-            var pixels = Ocr.Pixels(frame, new Rectangle(Point.Empty, region.Size),
-                Math.Min(400, frame.Width), Math.Min(120, frame.Height));
-            if (previous != null && !Changed(pixels, previous)) return;
-            previous = pixels;
-            model ??= Task.Run(() => new Ocr());
-            var loaded = model;
-            var read = Task.Run(async () => (await loaded).Read(frame, token), token);
-            currentRead = read;
-            string line = await read;
-            if (token.IsCancellationRequested || source == line) return;
-            source = line;
-            request?.Cancel();
-            if (line.Length == 0) { output.Clear(); return; }
-            Translate(line);
-        }
-        catch (Exception ex)
-        {
-            if (model?.IsFaulted == true) model = null;
-            if (!token.IsCancellationRequested) Fail(ex);
-        }
-        finally { busy = false; }
-    }
-
-    async void Translate(string line)
-    {
-        using var pending = new CancellationTokenSource();
-        request = pending;
-        output.Text = "正在翻译…";
-        try
-        {
-            translator ??= new Translator();
-            string text = await translator.Translate(line, pending.Token);
-            if (!pending.IsCancellationRequested) output.Text = text;
-        }
-        catch (Exception ex)
-        {
-            if (!pending.IsCancellationRequested) Fail(ex);
-        }
-        finally { if (request == pending) request = null; }
-    }
-
-    void Fail(Exception ex)
-    {
-        Console.Error.WriteLine(ex);
-        PauseWatch();
-        output.Text = ex.Message;
+        if (Registered) UnregisterHotKey(Handle, 1);
+        DestroyHandle();
     }
 }
