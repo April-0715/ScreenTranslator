@@ -1,7 +1,7 @@
 sealed class SettingsWindow : GlassWindow
 {
     readonly TrayApp app;
-    readonly GlassButton marker, pin, layout, shortcut, smaller, bigger;
+    readonly GlassButton marker, pin, layout, shortcut, smaller, bigger, regionLock, refraction, reduceMotion;
     readonly List<GlassButton> colors = new(), align = new(), speeds = new();
     readonly Font heading = new("Microsoft YaHei UI", 15, FontStyle.Bold);
     readonly Font small = new("Microsoft YaHei UI", 9);
@@ -13,7 +13,7 @@ sealed class SettingsWindow : GlassWindow
         this.app = app;
         Text = "屏译设置";
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(430, 558);
+        ClientSize = new Size(430, 650);
         AddButton("关闭", new(372, 16, 34, 34), Close, "\uE711");
         marker = AddSwitch("显示选区标记", 95, () => app.Change(app.Options with { Marker = !app.Options.Marker }));
         string[] names = ["薄荷绿", "紫罗兰", "杏橙色"];
@@ -29,30 +29,33 @@ sealed class SettingsWindow : GlassWindow
             colors.Add(button);
             Controls.Add(button);
         }
-        shortcut = AddButton("", new(202, 175, 204, 35), () =>
+        regionLock = AddSwitch("锁定选区", 177, app.ToggleLock);
+        shortcut = AddButton("", new(202, 213, 204, 35), () =>
         {
             recording = !recording;
             RefreshValues();
         });
         shortcut.AccessibleName = "设置框选热键";
         shortcut.LostFocus += (_, _) => FinishRecording();
-        smaller = AddButton("减小字号", new(270, 258, 34, 32),
+        smaller = AddButton("减小字号", new(270, 296, 34, 32),
             () => app.Change(app.Options with { FontSize = app.Options.FontSize - 1 }), "\uE738");
-        bigger = AddButton("增大字号", new(372, 258, 34, 32),
+        bigger = AddButton("增大字号", new(372, 296, 34, 32),
             () => app.Change(app.Options with { FontSize = app.Options.FontSize + 1 }), "\uE710");
-        align.Add(AddButton("左对齐", new(236, 300, 82, 32), () => app.Change(app.Options with { Centered = false })));
-        align.Add(AddButton("居中", new(324, 300, 82, 32), () => app.Change(app.Options with { Centered = true })));
-        layout = AddSwitch("智能排版", 347, () => app.Change(app.Options with { SmartLayout = !app.Options.SmartLayout }));
-        pin = AddSwitch("译文窗口置顶", 395, () => app.Change(app.Options with { Pinned = !app.Options.Pinned }));
+        align.Add(AddButton("左对齐", new(236, 338, 82, 32), () => app.Change(app.Options with { Centered = false })));
+        align.Add(AddButton("居中", new(324, 338, 82, 32), () => app.Change(app.Options with { Centered = true })));
+        layout = AddSwitch("智能排版", 385, () => app.Change(app.Options with { SmartLayout = !app.Options.SmartLayout }));
+        pin = AddSwitch("译文窗口置顶", 433, () => app.Change(app.Options with { Pinned = !app.Options.Pinned }));
         string[] modes = ["省电", "均衡", "流畅"];
         for (int i = 0; i < modes.Length; i++)
         {
             int index = i;
-            speeds.Add(AddButton(modes[i], new(190 + i * 74, 459, 68, 33),
+            speeds.Add(AddButton(modes[i], new(190 + i * 74, 497, 68, 33),
                 () => app.Change(app.Options with { Speed = index })));
         }
-        AddButton("恢复默认", new(24, 510, 96, 32), () => app.Change(new Preferences()));
-        AddButton("完成", new(326, 510, 80, 32), Close).Selected = true;
+        refraction = AddSwitch("局部折射", 538, () => app.Change(app.Options with { Refraction = !app.Options.Refraction }));
+        reduceMotion = AddSwitch("减少动效", 572, () => app.Change(app.Options with { ReduceMotion = !app.Options.ReduceMotion }));
+        AddButton("恢复默认", new(24, 602, 96, 32), () => app.Change(new Preferences()));
+        AddButton("完成", new(326, 602, 80, 32), Close).Selected = true;
         RefreshValues();
     }
 
@@ -83,6 +86,9 @@ sealed class SettingsWindow : GlassWindow
     {
         var p = app.Options;
         warning = app.ShortcutActive ? null : "当前热键已被占用";
+        regionLock.Selected = p.Locked;
+        refraction.Selected = p.Refraction;
+        reduceMotion.Selected = p.ReduceMotion;
         marker.Selected = p.Marker;
         pin.Selected = p.Pinned;
         layout.Selected = p.SmartLayout;
@@ -124,7 +130,7 @@ sealed class SettingsWindow : GlassWindow
         void Section(string text, int y)
         {
             DrawText(g, text, small, Mint, 22, y, 100, 22);
-            using var line = new Pen(Color.FromArgb(55, Color.White));
+            using var line = new Pen(Color.FromArgb(45, LensPaint.Jade));
             int start = Px(32) + TextRenderer.MeasureText(text, small).Width;
             g.DrawLine(line, start, Px(y + 11), Px(405), Px(y + 11));
         }
@@ -132,18 +138,23 @@ sealed class SettingsWindow : GlassWindow
         Section("选区与快捷键", 62);
         Label("显示选区标记", 95);
         Label("标记颜色", 137);
-        Label("框选热键", 179);
-        Section("译文显示", 223);
-        Label("文字大小", 261);
-        DrawText(g, $"{app.Options.FontSize} pt", Font, ForeColor, 318, 261, 56, 26);
-        Label("对齐方式", 303);
-        Label("智能排版", 338);
-        DrawText(g, "清理多余空格，长段落按句分行", small, Muted, 22, 361, 316, 20);
-        Label("译文窗口置顶", 395);
-        Section("性能", 429);
-        Label("采样速度", 462);
-        if (warning != null) DrawText(g, warning, small, Color.Salmon, 121, 511, 204, 30);
-        else DrawText(g, "更改自动保存", small, Muted, 185, 511, 140, 30);
+        Label("锁定选区", 177);
+        DrawText(g, "锁定后可点击边框下方内容", small, Muted, 106, 177, 236, 26);
+        Label("框选热键", 217);
+        Section("译文显示", 261);
+        Label("文字大小", 299);
+        DrawText(g, $"{app.Options.FontSize} pt", Font, ForeColor, 318, 299, 56, 26);
+        Label("对齐方式", 341);
+        Label("智能排版", 376);
+        DrawText(g, "清理多余空格，长段落按句分行", small, Muted, 22, 399, 316, 20);
+        Label("译文窗口置顶", 433);
+        Section("性能与光效", 467);
+        Label("采样速度", 500);
+        Label("局部折射", 538);
+        DrawText(g, "交互时采样控件背后的画面", small, Muted, 106, 538, 236, 26);
+        Label("减少动效", 572);
+        if (warning != null) DrawText(g, warning, small, Color.FromArgb(154, 49, 28), 121, 603, 204, 30);
+        else DrawText(g, "更改自动保存", small, Muted, 185, 603, 140, 30);
     }
 
     protected override void Dispose(bool disposing)
@@ -169,6 +180,7 @@ sealed class TrayMenu : GlassWindow
         if (app.Watching)
         {
             Item(app.Running ? "暂停" : "继续", app.TogglePause);
+            if (app.Options.Marker) Item(app.Options.Locked ? "解锁选区" : "锁定选区", app.ToggleLock);
             Item("停止监控", app.StopWatching);
         }
         Item("设置", app.ShowSettings);

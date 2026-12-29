@@ -3,12 +3,12 @@ using System.Runtime.InteropServices;
 sealed class Viewer : GlassWindow
 {
     readonly TrayApp app;
-    readonly TextBox output = new()
+    readonly LensText output = new()
     {
         Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None, TabStop = true,
-        BackColor = Color.Black, ForeColor = Color.WhiteSmoke, HideSelection = false, AccessibleName = "译文"
+        BackColor = Color.FromArgb(242, 249, 248), ForeColor = LensPaint.Ink, HideSelection = false, AccessibleName = "译文"
     };
-    readonly GlassButton pause, marker;
+    readonly GlassButton pause, marker, regionLock;
     readonly GlassHint hint = new();
     readonly Font heading = new("Microsoft YaHei UI", 10, FontStyle.Bold);
     string status = "";
@@ -25,6 +25,8 @@ sealed class Viewer : GlassWindow
         ClientSize = new Size(444, 196);
         MinimumSize = new Size(365, 173);
 
+        regionLock = AddButton("锁定选区", new(310, 11, 34, 32), app.ToggleLock, "\uE785");
+        regionLock.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         var settings = AddButton("设置", new(352, 11, 34, 32), app.ShowSettings, "\uE713");
         var close = AddButton("关闭", new(394, 11, 34, 32), Close, "\uE711");
         settings.Anchor = close.Anchor = AnchorStyles.Top | AnchorStyles.Right;
@@ -37,7 +39,7 @@ sealed class Viewer : GlassWindow
         pause.Anchor = pick.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         pick.Selected = true;
 
-        output.Bounds = new Rectangle(20, 56, 404, 76);
+        output.Bounds = new Rectangle(24, 60, 396, 72);
         output.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         Controls.Add(output);
         void Explain(Control control, string text)
@@ -45,6 +47,8 @@ sealed class Viewer : GlassWindow
             control.MouseHover += (_, _) => hint.Present(text, Cursor.Position, 2300);
             control.MouseLeave += (_, _) => hint.Hide();
         }
+        regionLock.MouseHover += (_, _) => hint.Present(app.Options.Locked ? "解锁选区" : "锁定选区，边框允许穿透", Cursor.Position, 2000);
+        regionLock.MouseLeave += (_, _) => hint.Hide();
         Explain(settings, "设置");
         Explain(close, "停止监控并关闭");
         Explain(output, "Ctrl + C 复制  ·  Ctrl + 滚轮调整字号");
@@ -64,9 +68,12 @@ sealed class Viewer : GlassWindow
     {
         var p = app.Options;
         TopMost = p.Pinned;
+        regionLock.Text = p.Locked ? "解锁选区" : "锁定选区";
+        regionLock.Symbol = p.Locked ? "\uE72E" : "\uE785";
+        regionLock.Selected = p.Locked;
+        regionLock.Invalidate();
         marker.Selected = p.Marker;
         marker.Invalidate();
-        output.BackColor = BackColor;
         if (Math.Abs(output.Font.Size - p.FontSize) > 0.01)
         {
             var old = output.Font;
@@ -98,10 +105,12 @@ sealed class Viewer : GlassWindow
         g.FillEllipse(dot, Px(20), Px(23), Px(8), Px(8));
         DrawText(g, "屏译", heading, ForeColor, 35, 13, 48, 28);
         DrawText(g, status, Font, Muted, 86, 13, 164, 28);
-        using var divider = new Pen(Color.FromArgb(45, Color.White));
-        g.DrawLine(divider, Px(18), Height - Px(60), Width - Px(18), Height - Px(60));
-        TextRenderer.DrawText(g, "选区标记", Font, new Rectangle(Px(70), Height - Px(46), Px(88), Px(30)),
-            Muted, TextFormatFlags.VerticalCenter);
+        var well = Rectangle.Inflate(output.Bounds, Px(10), Px(7));
+        using var fill = new SolidBrush(Color.FromArgb(138, 242, 249, 248));
+        using var rim = new Pen(Color.FromArgb(178, Color.White), 1.5f);
+        g.FillRoundedRectangle(fill, well, new Size(Px(24), Px(24)));
+        g.DrawRoundedRectangle(rim, well, new Size(Px(24), Px(24)));
+        LensPaint.Text(g, "选区标记", Font, Muted, new Rectangle(Px(70), Height - Px(46), Px(88), Px(30)));
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -119,7 +128,7 @@ sealed class Viewer : GlassWindow
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && !IsDisposed)
         {
             hint.Dispose();
             heading.Dispose();
@@ -133,8 +142,9 @@ sealed class Viewer : GlassWindow
         var area = Screen.FromRectangle(region).WorkingArea;
         int x = Math.Clamp(region.Left, area.Left, Math.Max(area.Left, area.Right - Width));
         int y = Math.Clamp(region.Top, area.Top, Math.Max(area.Top, area.Bottom - Height));
-        Point[] options = [new(x, region.Bottom + 10), new(x, region.Top - Height - 10),
-            new(region.Right + 10, y), new(region.Left - Width - 10, y)];
+        int gap = Px(18);
+        Point[] options = [new(x, region.Bottom + gap), new(x, region.Top - Height - gap),
+            new(region.Right + gap, y), new(region.Left - Width - gap, y)];
         Location = options.FirstOrDefault(p => area.Contains(new Rectangle(p, Size)), new Point(x, area.Top));
     }
 
@@ -162,5 +172,44 @@ sealed class Viewer : GlassWindow
         int lastLine = output.GetLineFromCharIndex(output.TextLength);
         output.ScrollBars = (lastLine + 1) * output.Font.Height > output.Height
             ? ScrollBars.Vertical : ScrollBars.None;
+    }
+}
+
+// Keep the native selectable text on a separate layer. GDI text drawn
+// directly into an extended DWM frame loses its dark strokes.
+sealed class LensText : TextBox
+{
+    [DllImport("user32.dll")]
+    static extern bool SetLayeredWindowAttributes(IntPtr window, uint key, byte alpha, int flags);
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x80000; // WS_EX_LAYERED, requires Windows compatibility manifest
+            return cp;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        SetLayeredWindowAttributes(Handle, 0, 212, 2);
+        RoundCorners();
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (IsHandleCreated) RoundCorners();
+    }
+
+    void RoundCorners()
+    {
+        if (Width < 8 || Height < 8) return;
+        using var path = new System.Drawing.Drawing2D.GraphicsPath();
+        path.AddRoundedRectangle(ClientRectangle, new Size(8, 8));
+        Region = new Region(path);
     }
 }

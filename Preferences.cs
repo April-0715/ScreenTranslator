@@ -5,6 +5,9 @@ using System.Text.RegularExpressions;
 sealed record Preferences
 {
     public bool Marker { get; init; } = true;
+    public bool Locked { get; init; }
+    public bool Refraction { get; init; } = true;
+    public bool ReduceMotion { get; init; }
     public int Accent { get; init; }
     public bool Pinned { get; init; } = true;
     public bool SmartLayout { get; init; } = true;

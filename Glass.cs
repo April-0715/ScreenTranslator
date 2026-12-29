@@ -21,9 +21,15 @@ class GlassWindow : Form
         public int Size;
     }
 
-    internal static readonly Color Mint = Color.FromArgb(125, 235, 205);
-    internal static readonly Color Muted = Color.FromArgb(181, 195, 210);
-    internal static readonly Color[] Palette = [Mint, Color.FromArgb(177, 161, 255), Color.FromArgb(255, 183, 115)];
+    internal static readonly Color Mint = LensPaint.Jade;
+    internal static readonly Color Muted = Color.FromArgb(66, 95, 94);
+    internal static readonly Color[] Palette = [Color.FromArgb(92, 234, 195), Color.FromArgb(177, 161, 255), Color.FromArgb(255, 183, 115)];
+    internal bool Excluded { get; private set; }
+    readonly LensPatch patch = new();
+    readonly System.Windows.Forms.Timer rest = new() { Interval = 175 };
+    Point? highlight;
+    Rectangle patchBounds;
+    bool moving;
     protected bool Resizable { get; init; }
     protected int Px(int value) => LogicalToDeviceUnits(value);
 
@@ -35,7 +41,14 @@ class GlassWindow : Form
         TopMost = true;
         DoubleBuffered = true;
         BackColor = Color.Black;
-        ForeColor = Color.WhiteSmoke;
+        ForeColor = LensPaint.Ink;
+        rest.Tick += (_, _) =>
+        {
+            rest.Stop();
+            patch.Dispose();
+            highlight = null;
+            Invalidate();
+        };
         Font = new Font("Microsoft YaHei UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96, 96);
@@ -44,13 +57,13 @@ class GlassWindow : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        SetWindowDisplayAffinity(Handle, 0x11);
-        int dark = 1, rounded = 2;
+        Excluded = SetWindowDisplayAffinity(Handle, 0x11) && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041);
+        int dark = 0, rounded = 2;
         DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
         DwmSetWindowAttribute(Handle, 33, ref rounded, sizeof(int));
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17134) || SystemInformation.HighContrast)
         {
-            BackColor = Color.FromArgb(29, 38, 50);
+            BackColor = Color.FromArgb(229, 241, 240);
             return;
         }
 
@@ -58,16 +71,71 @@ class GlassWindow : Form
         DwmExtendFrameIntoClientArea(Handle, [-1, -1, -1, -1]);
         int acrylic = 3;
         DwmSetWindowAttribute(Handle, 38, ref acrylic, sizeof(int));
-        int[] policy = [4, 2, unchecked((int)0xc535251a), 0]; // Acrylic, tint in ABGR
+        int[] policy = [4, 2, unchecked((int)0x91eff6f1), 0]; // Acrylic, tint in ABGR
         var data = new CompositionData { Attribute = 19, Size = policy.Length * sizeof(int) };
         data.Policy = Marshal.AllocHGlobal(data.Size);
         try
         {
             Marshal.Copy(policy, 0, data.Policy, policy.Length);
-            if (!SetWindowCompositionAttribute(Handle, ref data)) BackColor = Color.FromArgb(29, 38, 50);
+            if (!SetWindowCompositionAttribute(Handle, ref data)) BackColor = Color.FromArgb(229, 241, 240);
         }
-        catch (EntryPointNotFoundException) { BackColor = Color.FromArgb(29, 38, 50); }
+        catch (EntryPointNotFoundException) { BackColor = Color.FromArgb(229, 241, 240); }
         finally { Marshal.FreeHGlobal(data.Policy); }
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        base.OnPaintBackground(e);
+        var g = e.Graphics;
+        var rect = Rectangle.Inflate(ClientRectangle, -1, -1);
+        if (rect.Width < 4 || rect.Height < 4) return;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        int radius = Math.Min(Px(17), rect.Height / 2);
+        using var path = new GraphicsPath();
+        path.AddRoundedRectangle(rect, new Size(radius, radius));
+        using var tint = new LinearGradientBrush(rect, Color.FromArgb(120, 255, 255, 255),
+            Color.FromArgb(45, 215, 240, 236), 65f);
+        using var curve = new Pen(tint, 5f);
+        g.DrawPath(curve, path);
+        if (patch.Image is { } lens)
+        {
+            var state = g.Save();
+            g.SetClip(path, CombineMode.Intersect);
+            g.DrawImageUnscaled(lens, patchBounds.Location);
+            g.Restore(state);
+        }
+        using var rim = new LinearGradientBrush(rect, Color.White, Color.FromArgb(96, 112, 150, 147), 65f);
+        using var border = new Pen(rim, moving ? 3f : 1.6f);
+        g.DrawPath(border, path);
+        if (highlight is Point point) LensPaint.Glint(g, path, point, Px(128), 240);
+    }
+
+    void Illuminate(Point point)
+    {
+        if (!Visible || IsDisposed || !LensPaint.Motion) return;
+        highlight = point;
+        int width = Math.Min(Px(260), Width);
+        int height = Math.Min(Px(44), Height);
+        patchBounds = new Rectangle(Math.Clamp(point.X - width / 2, 0, Width - width), 0, width, height);
+        if (moving || point.Y <= Px(16))
+            patch.Sample(this, patchBounds, Px(17));
+        else patch.Dispose();
+        rest.Stop();
+        rest.Start();
+        Invalidate();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (e.Y < Px(36) || e.X < Px(12) || e.X > Width - Px(12) || e.Y > Height - Px(12))
+            Illuminate(e.Location);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { rest.Dispose(); patch.Dispose(); }
+        base.Dispose(disposing);
     }
 
     protected override void OnResize(EventArgs e)
@@ -82,6 +150,10 @@ class GlassWindow : Form
     protected override void WndProc(ref Message m)
     {
         base.WndProc(ref m);
+        if (m.Msg == 0x0231) moving = true;
+        if (m.Msg == 0x0232) { moving = false; Invalidate(); }
+        if ((m.Msg == 0x03 && moving) || m.Msg == 0xA0)
+            Illuminate(PointToClient(Cursor.Position));
         if (m.Msg != 0x84 || m.Result != 1) return; // WM_NCHITTEST on unused client space
         var point = PointToClient(new Point(unchecked((int)m.LParam)));
         int edge = Px(7);
@@ -106,25 +178,40 @@ class GlassWindow : Form
 
     protected void DrawText(Graphics g, string text, Font font, Color color, int x, int y, int w, int h)
     {
-        TextRenderer.DrawText(g, text, font, new Rectangle(Px(x), Px(y), Px(w), Px(h)), color,
-            TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        LensPaint.Text(g, text, font, color, new Rectangle(Px(x), Px(y), Px(w), Px(h)));
     }
 }
 
 sealed class GlassButton : Button
 {
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public string? Symbol { get; init; }
+    public string? Symbol { get; set; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public bool Selected { get; set; }
+    public bool Selected
+    {
+        get => selected;
+        set
+        {
+            if (selected == value) return;
+            selected = value;
+            if (IsSwitch && IsHandleCreated) Animate();
+            else { travel = selected ? 1 : 0; Invalidate(); }
+        }
+    }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool IsSwitch { get; init; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Color Swatch { get; init; }
-    bool hovered;
+    readonly System.Windows.Forms.Timer spring = new() { Interval = 16 };
+    readonly LensPatch patch = new();
+    bool hovered, pressed, selected;
+    Point focus;
+    float pressure, pressureSpeed, travel, travelSpeed;
+    long lastFrame;
 
     public GlassButton()
     {
+        spring.Tick += Tick;
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
         BackColor = Color.Black;
@@ -132,54 +219,132 @@ sealed class GlassButton : Button
         DoubleBuffered = true;
     }
 
-    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hovered = true; Invalidate(); }
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hovered = false; Invalidate(); }
+    void Animate()
+    {
+        if (Disposing || IsDisposed) return;
+        if (!LensPaint.Motion)
+        {
+            spring.Stop();
+            pressureSpeed = travelSpeed = 0;
+            pressure = pressed ? 1 : 0;
+            travel = selected ? 1 : 0;
+            Invalidate();
+            return;
+        }
+        if (spring.Enabled) return;
+        lastFrame = Environment.TickCount64;
+        spring.Start();
+    }
+
+    static bool Step(ref float value, ref float speed, float target, float dt)
+    {
+        speed += ((target - value) * 510 - speed * 31) * dt;
+        value += speed * dt;
+        if (Math.Abs(speed) > .04f || Math.Abs(target - value) > .002f) return true;
+        value = target;
+        speed = 0;
+        return false;
+    }
+
+    void Tick(object? sender, EventArgs e)
+    {
+        if (!LensPaint.Motion) { Animate(); return; }
+        long now = Environment.TickCount64;
+        float dt = Math.Clamp((now - lastFrame) / 1000f, .001f, .025f);
+        lastFrame = now;
+        bool active = Step(ref pressure, ref pressureSpeed, pressed ? 1 : 0, dt);
+        active |= Step(ref travel, ref travelSpeed, selected ? 1 : 0, dt);
+        if (!active) spring.Stop();
+        Invalidate();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        hovered = true;
+        focus = e.Location;
+        if (LensPaint.Motion && Swatch.IsEmpty) patch.Sample(this, ClientRectangle, Height / 2);
+        Invalidate();
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        hovered = false;
+        patch.Dispose();
+        Invalidate();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        pressed = true;
+        Animate();
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (pressed && !Capture && !Disposing && !IsDisposed) { pressed = false; Animate(); }
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        pressed = false;
+        Animate();
+        base.OnMouseUp(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { spring.Dispose(); patch.Dispose(); }
+        base.Dispose(disposing);
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        // A reused GDI buffer must have zero alpha outside the rounded shape.
-        var surface = Parent?.BackColor ?? Color.Black;
-        g.Clear(surface == Color.Black ? Color.FromArgb(0, 0, 0, 0) : surface);
+        if (!LensPaint.Motion || !LensPaint.Refraction) patch.Dispose();
+        // A reused GDI buffer must have zero alpha outside the curved glass.
+        g.Clear(Color.FromArgb(0, 0, 0, 0));
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        var rect = new Rectangle(1, 1, Width - 3, Height - 3);
-        Color mint = GlassWindow.Mint;
-        var fg = !Enabled ? Color.Gray : Selected ? mint : ForeColor;
+        int press = (int)Math.Round(pressure * 2);
+        var rect = new Rectangle(1 + press, 1 + press, Width - 3 - 2 * press, Height - 3 - press);
+        if (rect.Height < 4 || rect.Width < 4) return;
+        Point? light = hovered ? LensPaint.Motion ? focus : new Point(Width / 2, 0) : null;
         if (IsSwitch)
         {
-            int h = rect.Height;
-            var radius = new Size(h, h);
-            using var track = new SolidBrush(Selected ? mint : Color.FromArgb(85, Color.White));
-            using var thumb = new SolidBrush(Selected ? Color.FromArgb(22, 64, 63) : Color.WhiteSmoke);
-            g.FillRoundedRectangle(track, rect, radius);
-            g.FillEllipse(thumb, Selected ? rect.Right - h + 3 : 4, 4, h - 6, h - 6);
-            using var border = new Pen(Focused || hovered ? Color.White : Color.FromArgb(65, Color.White));
-            g.DrawRoundedRectangle(border, rect, radius);
+            LensPaint.Surface(g, rect, rect.Height, Selected, light, pressure, patch.Image);
+            float d = rect.Height - 5;
+            float stretch = Math.Min(5, Math.Abs(travelSpeed) * .37f);
+            float x = rect.Left + 2.5f + (rect.Width - rect.Height) * travel;
+            var thumb = new RectangleF(x - stretch / 2, rect.Top + 2.5f, d + stretch, d);
+            using var shade = new LinearGradientBrush(thumb, Color.White, Color.FromArgb(205, 228, 225), 80f);
+            g.FillEllipse(shade, thumb);
+            g.DrawEllipse(Pens.White, thumb);
             return;
         }
         if (!Swatch.IsEmpty)
         {
-            using var fill = new SolidBrush(Swatch);
-            g.FillEllipse(fill, 5, 5, Width - 11, Height - 11);
-            using var outline = new Pen(Selected ? Swatch : Color.FromArgb(85, Color.White), Selected ? 2 : 1);
+            using var fill = new LinearGradientBrush(rect, ControlPaint.Light(Swatch), Swatch, 72f);
+            g.FillEllipse(fill, Rectangle.Inflate(rect, -4, -4));
+            using var outline = new Pen(Selected ? LensPaint.Jade : Color.White, Selected ? 2 : 1);
             if (Selected || hovered || Focused) g.DrawEllipse(outline, rect);
             return;
         }
 
-        int radiusPx = Math.Min(Height / 2, LogicalToDeviceUnits(12));
-        var curve = new Size(radiusPx, radiusPx);
-        int alpha = Selected ? 51 : hovered ? 55 : 25;
-        using var tint = new LinearGradientBrush(rect, Color.FromArgb(alpha + 7, Selected ? mint : Color.White),
-            Color.FromArgb(alpha - 9, Selected ? mint : Color.White), 80f);
-        using var edge = new Pen(Focused && ShowFocusCues ? Color.White : Color.FromArgb(Selected ? 115 : 42, Selected ? mint : Color.White));
-        g.FillRoundedRectangle(tint, rect, curve);
-        g.DrawRoundedRectangle(edge, rect, curve);
+        LensPaint.Surface(g, rect, rect.Height, Selected, light, pressure, patch.Image);
+        Color fg = !Enabled ? Color.Gray : Selected ? Color.White : LensPaint.Ink;
         using var glyph = Symbol == null ? null : new Font("Segoe MDL2 Assets", 11);
-        TextRenderer.DrawText(g, Symbol ?? Text, glyph ?? Font, rect, fg,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        LensPaint.Text(g, Symbol ?? Text, glyph ?? Font, fg, rect, true);
+        if (Focused && ShowFocusCues)
+        {
+            using var pen = new Pen(fg) { DashStyle = DashStyle.Dot };
+            g.DrawRoundedRectangle(pen, Rectangle.Inflate(rect, -3, -3), new Size(rect.Height, rect.Height));
+        }
     }
 }
-
 
 sealed class GlassHint : GlassWindow
 {
@@ -222,8 +387,7 @@ sealed class GlassHint : GlassWindow
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ForeColor,
-            TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix);
+        LensPaint.Text(e.Graphics, Text, Font, ForeColor, ClientRectangle, true);
     }
 
     protected override void Dispose(bool disposing)

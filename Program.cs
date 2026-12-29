@@ -29,7 +29,7 @@ sealed class TrayApp : ApplicationContext
     Viewer? viewer;
     Selection? picker;
     Rectangle region;
-    bool exiting;
+    bool exiting, resumeAfterEdit;
     public Preferences Options { get; private set; } = Preferences.Load();
     public bool Running => session.Running;
     public bool Watching => viewer != null;
@@ -38,6 +38,14 @@ sealed class TrayApp : ApplicationContext
 
     public TrayApp()
     {
+        LensPaint.Configure(Options);
+        marker.EditStarted += () =>
+        {
+            resumeAfterEdit = Running;
+            session.Pause();
+            viewer?.Display(new WatchUpdate("调整选区…"));
+        };
+        marker.EditEnded += FinishEdit;
         hotkey = new Hotkey(() =>
         {
             if (settings?.FinishRecording() != true) SelectArea();
@@ -91,7 +99,9 @@ sealed class TrayApp : ApplicationContext
             settings?.Warn("快捷键已被占用，请换一个组合");
             return;
         }
+        marker.CancelEdit();
         Options = next;
+        LensPaint.Configure(Options);
         session.Speed = Options.Speed;
         settings?.RefreshValues();
         viewer?.ApplyPreferences();
@@ -104,10 +114,26 @@ sealed class TrayApp : ApplicationContext
         }
     }
 
+    void FinishEdit(Rectangle next)
+    {
+        if (viewer == null || exiting) return;
+        bool changed = next != region;
+        region = next;
+        if (changed && viewer.Bounds.IntersectsWith(region)) viewer.PlaceNear(region);
+        if (resumeAfterEdit) Resume(clear: changed);
+        else
+        {
+            viewer.Display(new WatchUpdate("已暂停"));
+            UpdateMarker();
+        }
+    }
+
+    public void ToggleLock() => Change(Options with { Locked = !Options.Locked });
+
     void UpdateMarker()
     {
         if (Watching && picker == null && Options.Marker)
-            marker.Mark(region, GlassWindow.Palette[Options.Accent], !Running);
+            marker.Mark(region, GlassWindow.Palette[Options.Accent], !Running, Options.Locked);
         else marker.Hide();
         tray.Text = $"屏译 · {(Watching ? Running ? "监控中" : "已暂停" : "待机")} · {Hotkey.Name(Options.Shortcut)}";
     }
@@ -118,6 +144,7 @@ sealed class TrayApp : ApplicationContext
     public void SelectArea()
     {
         if (picker != null || exiting) return;
+        marker.CancelEdit();
         bool active = session.Running;
         menu?.Close();
         settings?.Close();
@@ -170,7 +197,7 @@ sealed class TrayApp : ApplicationContext
 
     public void TogglePause()
     {
-        if (viewer == null || picker != null) return;
+        if (viewer == null || picker != null || marker.Editing) return;
         if (!session.Running) { Resume(); return; }
         session.Pause();
         viewer.SetRunning(false);
@@ -179,8 +206,9 @@ sealed class TrayApp : ApplicationContext
 
     void Stop()
     {
-        _ = session.StopAsync();
         viewer = null;
+        marker.CancelEdit();
+        _ = session.StopAsync();
         UpdateMarker();
     }
 

@@ -65,7 +65,7 @@ sealed class Selection : Form
             var old = box;
             box = Rectangle.FromLTRB(Math.Min(p.X, a.X), Math.Min(p.Y, a.Y),
                 Math.Max(p.X, a.X), Math.Max(p.Y, a.Y));
-            Invalidate(Rectangle.Inflate(old.IsEmpty ? box : Rectangle.Union(old, box), 4, 4));
+            Invalidate(Rectangle.Inflate(old.IsEmpty ? box : Rectangle.Union(old, box), 8, 8));
         }
         hint.Present(anchor == null ? "拖动框选文字  ·  Esc 取消" : $"{box.Width} × {box.Height}", PointToScreen(p));
     }
@@ -81,10 +81,18 @@ sealed class Selection : Form
         base.OnPaint(e);
         if (anchor != null)
         {
-            e.Graphics.FillRectangle(Brushes.Fuchsia, box);
+            var g = e.Graphics;
+            g.FillRectangle(Brushes.Fuchsia, box);
+            if (box.Width < 2 || box.Height < 2) return;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using var path = new System.Drawing.Drawing2D.GraphicsPath();
+            int radius = Math.Min(LogicalToDeviceUnits(20), Math.Min(box.Width, box.Height));
+            path.AddRoundedRectangle(Rectangle.Inflate(box, 3, 3), new Size(radius, radius));
+            using var rim = new Pen(Color.White, 5);
             using var border = new Pen(accent, 3);
-            int radius = Math.Min(12, Math.Min(box.Width, box.Height) / 2);
-            if (radius > 0) e.Graphics.DrawRoundedRectangle(border, box, new Size(radius, radius));
+            g.DrawPath(rim, path);
+            g.DrawPath(border, path);
+            if (LensPaint.Motion) LensPaint.Glint(g, path, PointToClient(Cursor.Position), 80, 240);
         }
     }
 }
