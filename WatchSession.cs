@@ -6,8 +6,8 @@ record WatchUpdate(string Status, string? Text = null, bool Failed = false);
 sealed class WatchSession
 {
     const int CacheLimit = 64;
-    readonly Dictionary<string, string> cache = new(StringComparer.Ordinal);
-    readonly Queue<string> order = new();
+    readonly Dictionary<TextBlock, string> cache = new();
+    readonly Queue<TextBlock> order = new();
     Task worker = Task.CompletedTask;
     CancellationTokenSource? active;
     Ocr? ocr;
@@ -123,23 +123,41 @@ sealed class WatchSession
         finally { await CancelPending(); }
     }
 
-    async Task TranslateAsync(string source, IProgress<WatchUpdate> progress, CancellationToken token)
+    async Task TranslateAsync(TextBlock[] source, IProgress<WatchUpdate> progress, CancellationToken token)
     {
         if (source.Length == 0)
         {
             progress.Report(new("等待文字", ""));
             return;
         }
-        if (!cache.TryGetValue(source, out var text))
+        var blocks = new string[source.Length];
+        bool announced = false;
+        for (int i = 0; i < blocks.Length; i++)
         {
-            progress.Report(new(translator == null ? "启动翻译引擎…" : "翻译中…"));
+            token.ThrowIfCancellationRequested();
+            var block = source[i];
+            if (!block.Text.Any(char.IsLetter))
+            {
+                blocks[i] = block.Text;
+                continue;
+            }
+            if (cache.TryGetValue(block, out var cached))
+            {
+                blocks[i] = cached;
+                continue;
+            }
+            if (!announced)
+            {
+                progress.Report(new(translator == null ? "启动翻译引擎…" : "翻译中…"));
+                announced = true;
+            }
             translator ??= new Translator();
-            text = await translator.Translate(source, token);
+            blocks[i] = await translator.Translate(block, token);
             token.ThrowIfCancellationRequested();
             if (cache.Count == CacheLimit) cache.Remove(order.Dequeue());
-            order.Enqueue(source);
-            cache.Add(source, text);
+            order.Enqueue(block);
+            cache.Add(block, blocks[i]);
         }
-        progress.Report(new("监控中", text));
+        progress.Report(new("监控中", string.Join(Environment.NewLine, blocks)));
     }
 }

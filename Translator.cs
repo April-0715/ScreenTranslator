@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Net.NetworkInformation;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+
+readonly record struct TextBlock(string Text, bool CutLeft = false, bool CutRight = false);
 
 sealed class Translator : IDisposable
 {
@@ -66,25 +69,48 @@ sealed class Translator : IDisposable
         throw new TimeoutException("PLaMo 启动超时");
     }
 
-    public async Task<string> Translate(string source, CancellationToken token)
+    public async Task<string> Translate(TextBlock block, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        // A partial word can look like a different word ("but" from "button").
+        // Keep visible Latin fragments outside the translation request.
+        string source = block.Text;
+        string left = block.CutLeft ? Regex.Match(source, @"^[a-zA-Z]+").Value : "";
+        source = source[left.Length..].TrimStart();
+        string right = block.CutRight ? Regex.Match(source, @"[a-zA-Z]+$").Value : "";
+        source = source[..^right.Length].TrimEnd();
+        if (!source.Any(char.IsLetter))
+            return (block.CutLeft ? "…" : "") + block.Text + (block.CutRight ? "…" : "");
+        if (block.CutLeft) source = "…" + source;
+        if (block.CutRight) source += "…";
         await Start(token);
+        bool cutStart = Regex.IsMatch(source, @"^(?:…|\.{2,}|。{2,})");
+        bool cutEnd = Regex.IsMatch(source, @"(?:…|\.{2,}|。{2,}|—)$");
+        // PLaMo treats system text as reference material. Keep the fragment
+        // markers in the input and stop at the first output line.
         using var response = await http.PostAsJsonAsync("v1/chat/completions", new
         {
             model = "plamo-3-translate",
             messages = new[] { new { role = "user", content = source } },
             chat_template_kwargs = new { target_lang = "zh-hans" },
-            temperature = 0, max_tokens = 768
+            temperature = 0, stop = new[] { "\n" },
+            max_tokens = Math.Clamp(source.Length * 3, 48, 768)
         }, token);
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException($"翻译服务返回 {(int)response.StatusCode}，请重试。");
         using var json = await response.Content.ReadFromJsonAsync<JsonDocument>(token);
         var choice = json!.RootElement.GetProperty("choices")[0];
         var text = choice.GetProperty("message").GetProperty("content").GetString()?.Trim();
-        if (choice.TryGetProperty("finish_reason", out var reason) && reason.GetString() == "length")
-            throw new InvalidDataException("译文超过长度限制，请缩小选区。");
-        if (string.IsNullOrEmpty(text)) throw new InvalidDataException("未获得译文，请重试。");
+        // A failed fragment must not pause monitoring or discard the other rows.
+        if (string.IsNullOrEmpty(text) ||
+            (choice.TryGetProperty("finish_reason", out var reason) && reason.GetString() == "length"))
+            return block.Text;
+        if (left.Length > 0) text = "…" + left + " " + text.TrimStart('…', '.', '。');
+        if (right.Length > 0) text = text.TrimEnd('…', '.', '。') + " " + right + "…";
+        if (cutEnd && !Regex.IsMatch(text, @"(?:…|\.{2,}|。{2,}|—)$"))
+            text = text.TrimEnd('。', '.') + "…";
+        if (cutStart && !Regex.IsMatch(text, @"^(?:…|\.{2,}|。{2,})")
+            && !text.EndsWith('…')) text = "…" + text;
         return text;
     }
 

@@ -13,7 +13,7 @@ sealed class ScreenCapture : IDisposable
     byte[] current;
 
     readonly Bitmap frame;
-    string? source;
+    TextBlock[]? source;
     bool verifyBlank;
     int repeats, stillFrames;
 
@@ -41,21 +41,21 @@ sealed class ScreenCapture : IDisposable
     }
 
     // null = no change, empty = confirmed disappearance, otherwise new text.
-    public string? ReadChange(Ocr ocr, CancellationToken token)
+    public TextBlock[]? ReadChange(Ocr ocr, CancellationToken token)
     {
         bool changed = CaptureChanged();
         stillFrames = changed ? 0 : stillFrames + 1;
         if (!changed && !verifyBlank) return null;
 
-        string line = ocr.Read(frame, token);
+        var line = ocr.Read(frame, token);
         token.ThrowIfCancellationRequested();
-        if (!verifyBlank && line.Length == 0 && !string.IsNullOrEmpty(source))
+        if (!verifyBlank && line.Length == 0 && source is { Length: > 0 })
         {
             verifyBlank = true;
             return null;
         }
         verifyBlank = false;
-        if (line == source)
+        if (source != null && line.AsSpan().SequenceEqual(source))
         {
             repeats++;
             return null;

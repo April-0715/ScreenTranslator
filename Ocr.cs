@@ -2,6 +2,7 @@ using System.Drawing.Imaging;
 using System.Numerics.Tensors;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using YamlDotNet.Core;
@@ -139,7 +140,22 @@ sealed class Ocr : IDisposable
         return merged;
     }
 
-    public string Read(Bitmap frame, CancellationToken token)
+    // The detector shrinks text regions before recognition. Check the actual
+    // glyph contrast at the crop edge, not just the padded bounding box.
+    bool EdgeHasInk(int width, int x)
+    {
+        int low = 1020, high = 0;
+        for (int y = 8; y < 40; y++)
+        {
+            int i = (y * width + x) * 4;
+            int light = pixels[i] + 2 * pixels[i + 1] + pixels[i + 2];
+            low = Math.Min(low, light);
+            high = Math.Max(high, light);
+        }
+        return high - low >= 4 * 48;
+    }
+
+    public TextBlock[] Read(Bitmap frame, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         double scale = Math.Min(frame.Height < 80 ? 2 : 1.25, 1280.0 / Math.Max(frame.Width, frame.Height));
@@ -152,7 +168,7 @@ sealed class Ocr : IDisposable
             var map = (DenseTensor<float>)result.First().AsTensor<float>();
             boxes = Boxes(map.Buffer, w, h, frame.Size);
         }
-        var lines = new List<string>();
+        var lines = new List<(Rectangle, TextBlock)>();
         foreach (var box in boxes.OrderBy(b => b.Top / 12).ThenBy(b => b.Left))
         {
             token.ThrowIfCancellationRequested();
@@ -177,8 +193,54 @@ sealed class Ocr : IDisposable
                 }
                 last = best;
             }
-            if (chars > 0 && confidence / chars >= 0.55) lines.Add(line.ToString());
+            if (chars > 0 && confidence / chars >= 0.55)
+            {
+                string value = Regex.Replace(line.ToString().Trim(), @"\s+", " ");
+                if (value.Length > 0)
+                    lines.Add((box, new TextBlock(value,
+                        box.Left == 0 && EdgeHasInk(width, 0) && char.IsLetterOrDigit(value[0]),
+                        box.Right == frame.Width && EdgeHasInk(width, width - 1) && char.IsLetterOrDigit(value[^1]))));
+            }
         }
-        return System.Text.RegularExpressions.Regex.Replace(string.Join(" ", lines).Trim(), @"\s+", " ");
+        return GroupLines(lines);
+    }
+
+    internal static TextBlock[] GroupLines(IEnumerable<(Rectangle Bounds, TextBlock Block)> lines)
+    {
+        var result = new List<TextBlock>();
+        Rectangle previous = default;
+        foreach (var (current, block) in lines)
+        {
+            int height = Math.Min(previous.Height, current.Height);
+            int gap = current.Top - previous.Bottom;
+            bool aligned = Math.Abs(current.Left - previous.Left) <= height
+                && Math.Abs(previous.Height - current.Height) <= height / 2
+                && gap >= -height / 3 && gap <= height / 2;
+            previous = current;
+            if (result.Count == 0 || !aligned || block.CutLeft || result[^1].CutRight)
+            {
+                result.Add(block);
+                continue;
+            }
+
+            // Require both layout and linguistic evidence before joining rows.
+            var last = result[^1];
+            string a = last.Text, b = block.Text;
+            string? joined = null;
+            if (char.IsAsciiLetterLower(b[0]))
+            {
+                if (a.Length > 1 && a.EndsWith('-') && char.IsAsciiLetter(a[^2]))
+                    joined = a[..^1] + b;
+                else if (a.EndsWith(',') || Regex.IsMatch(a, @"(?i)\b(a|an|the|to|of|in|for|and|or|with|is|are|was|were)$")
+                    || (a.Count(c => c == ' ') >= 4 && char.IsAsciiLetter(a[^1])))
+                    joined = a + " " + b;
+            }
+            else if (a.EndsWith('、') && Regex.IsMatch(b, @"^[ぁ-ヿ一-鿿]"))
+                joined = a + b;
+
+            if (joined == null) result.Add(block);
+            else result[^1] = new(joined, last.CutLeft, block.CutRight);
+        }
+        return result.ToArray();
     }
 }

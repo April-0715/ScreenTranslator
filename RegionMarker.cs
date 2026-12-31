@@ -257,18 +257,16 @@ sealed class RegionMarker : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
+        // TransparencyKey only removes exact black. Blended edge pixels stay visible.
+        g.SmoothingMode = SmoothingMode.None;
         var rect = Rail;
         int radius = Math.Min(inset * 2, Math.Min(rect.Width, rect.Height) / 2);
         using var path = new GraphicsPath();
         path.AddRoundedRectangle(rect, new Size(radius, radius));
         bool active = !locked && (hovered || Editing);
-        using var rim = new Pen(Color.FromArgb(34, 71, 76), active ? inset - 1 : locked ? 4 : inset - 3);
-        using var light = new LinearGradientBrush(rect, Color.White, Color.FromArgb(99, 156, 161), 73f);
-        using var glass = new Pen(light, active ? inset - 3 : locked ? 3 : inset - 5);
+        using var glass = new Pen(Color.White, active ? inset - 1 : locked ? 4 : inset - 3);
         using var stroke = new Pen(accent, Editing ? 3 : 2);
         if (paused && !Editing) stroke.DashStyle = DashStyle.Dash;
-        g.DrawPath(rim, path);
         g.DrawPath(glass, path);
         g.DrawPath(stroke, path);
         if (!active) return;
@@ -278,7 +276,8 @@ sealed class RegionMarker : Form
             var dot = new Rectangle(handle.Center.X - d / 2, handle.Center.Y - d / 2, d, d);
             using var body = new SolidBrush(handle.Grip == grip ? accent : Color.White);
             g.FillEllipse(body, dot);
-            g.DrawEllipse(Pens.DarkSlateGray, dot);
+            using var outline = new Pen(handle.Grip == grip ? Color.White : accent);
+            g.DrawEllipse(outline, dot);
         }
     }
 

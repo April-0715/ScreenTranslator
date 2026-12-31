@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <Version>1.1.0</Version>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
@@ -11,6 +12,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.23.2" />
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
+    <None Update="Download.cmd" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="models\ocr\**\*" CopyToOutputDirectory="PreserveNewest" />
     <None Update="paths.local.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

@@ -82,12 +82,12 @@ sealed class Selection : Form
         if (anchor != null)
         {
             var g = e.Graphics;
-            g.FillRectangle(Brushes.Fuchsia, box);
             if (box.Width < 2 || box.Height < 2) return;
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
             using var path = new System.Drawing.Drawing2D.GraphicsPath();
-            int radius = Math.Min(LogicalToDeviceUnits(20), Math.Min(box.Width, box.Height));
+            int radius = Math.Min(LogicalToDeviceUnits(10), Math.Min(box.Width, box.Height) / 2);
             path.AddRoundedRectangle(Rectangle.Inflate(box, 3, 3), new Size(radius, radius));
+            g.FillPath(Brushes.Fuchsia, path);
             using var rim = new Pen(Color.White, 5);
             using var border = new Pen(accent, 3);
             g.DrawPath(rim, path);
