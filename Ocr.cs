@@ -19,6 +19,10 @@ sealed class Ocr : IDisposable
     public Ocr()
     {
         string root = Path.Combine(AppContext.BaseDirectory, "models/ocr");
+        if (!File.Exists(Path.Combine(root, "rec/inference.yml")) ||
+            !File.Exists(Path.Combine(root, "rec/inference.onnx")) ||
+            !File.Exists(Path.Combine(root, "det/inference.onnx")))
+            throw new FileNotFoundException("缺少 OCR 模型，请先运行程序旁的 Download.cmd，完成后点击重试。");
         using var file = File.OpenText(Path.Combine(root, "rec/inference.yml"));
         alphabet = ReadAlphabet(file);
         using var options = new SessionOptions { IntraOpNumThreads = 2, InterOpNumThreads = 1 };

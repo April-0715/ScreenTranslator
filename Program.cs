@@ -3,17 +3,31 @@ using System.Runtime.InteropServices;
 static class Program
 {
     [STAThread]
-    static void Main()
+    static int Main(string[] args)
     {
+        if (args is ["--check"])
+        {
+            try
+            {
+                using var ocr = new Ocr();
+                using var translator = new Translator();
+                var result = translator.Translate(new("Open the Main Menu."), TranslationRules.Load(), "", default)
+                    .GetAwaiter().GetResult();
+                Console.WriteLine(result);
+                return result.Any(c => c is >= '一' and <= '鿿') ? 0 : 1;
+            }
+            catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+        }
         using var mutex = new Mutex(true, @"Local\ScreenTranslatorPP5", out bool first);
         ApplicationConfiguration.Initialize();
         if (!first)
         {
             MessageBox.Show("屏译已在运行，双击托盘图标即可框选。", "屏译");
-            return;
+            return 0;
         }
         using var app = new TrayApp();
         Application.Run(app);
+        return 0;
     }
 }
 
@@ -99,10 +113,12 @@ sealed class TrayApp : ApplicationContext
             return;
         }
         marker.CancelEdit();
+        bool refreshTranslation = Options.Glossary != next.Glossary || Options.ContextMemory != next.ContextMemory;
         Options = next;
         session.Speed = Options.Speed;
         settings?.RefreshValues();
         viewer?.ApplyPreferences();
+        if (refreshTranslation && Running && viewer != null) Resume();
         UpdateMarker();
         try { Options.Save(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -180,7 +196,7 @@ sealed class TrayApp : ApplicationContext
     {
         viewer!.SetRunning(true);
         viewer.Display(new WatchUpdate("识别中…", clear ? "" : null));
-        session.Start(region, update =>
+        session.Start(region, Options, update =>
         {
             if (update.Failed)
             {
@@ -237,14 +253,15 @@ sealed class TrayApp : ApplicationContext
     [DllImport("user32.dll")]
     static extern bool DestroyIcon(IntPtr handle);
 
-    static Icon CreateIcon()
+    internal static Icon CreateIcon()
     {
         using var bitmap = new Bitmap(32, 32);
         using var g = Graphics.FromImage(bitmap);
-        g.Clear(Color.FromArgb(14, 119, 104));
+        g.Clear(Color.White);
+        using var ink = new SolidBrush(Color.FromArgb(10, 105, 91));
         using var font = new Font("Microsoft YaHei UI", 24, FontStyle.Bold, GraphicsUnit.Pixel);
         using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        g.DrawString("译", font, Brushes.White, new Rectangle(0, 0, 32, 32), format);
+        g.DrawString("译", font, ink, new Rectangle(0, 0, 32, 32), format);
         var handle = bitmap.GetHicon();
         try { return (Icon)Icon.FromHandle(handle).Clone(); }
         finally { DestroyIcon(handle); }

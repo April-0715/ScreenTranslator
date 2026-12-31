@@ -35,9 +35,9 @@ sealed class Translator : IDisposable
         {
             ready = false;
             if (!File.Exists(Server))
-                throw new FileNotFoundException($"找不到 llama-server.exe，请检查 paths.local.json。\n{Server}");
+                throw new FileNotFoundException($"请运行 Download.cmd 安装 llama.cpp，或检查 paths.local.json。\n{Server}");
             if (!File.Exists(Model) || new FileInfo(Model).Length != 573126848)
-                throw new IOException($"PLaMo 模型缺失或下载未完成。\n{Model}");
+                throw new IOException($"PLaMo 模型缺失或不完整，请运行 Download.cmd。\n{Model}");
             if (IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(ep => ep.Port == 8081))
                 throw new IOException("8081 端口已占用，请释放后继续");
             process?.Dispose();

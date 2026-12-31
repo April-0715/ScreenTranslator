@@ -1,7 +1,7 @@
 sealed class SettingsWindow : GlassWindow
 {
     readonly TrayApp app;
-    readonly GlassButton marker, pin, layout, shortcut, smaller, bigger, regionLock;
+    readonly GlassButton marker, pin, layout, shortcut, smaller, bigger, regionLock, glossary, context;
     readonly List<GlassButton> colors = new(), align = new(), speeds = new();
     readonly Font heading = new("Microsoft YaHei UI", 15, FontStyle.Bold);
     readonly Font small = new("Microsoft YaHei UI", 9);
@@ -13,7 +13,7 @@ sealed class SettingsWindow : GlassWindow
         this.app = app;
         Text = "屏译设置";
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(430, 596);
+        ClientSize = new Size(430, 636);
         AddButton("关闭", new(372, 16, 34, 34), Close, "\uE711");
         marker = AddSwitch("显示选区标记", 95, () => app.Change(app.Options with { Marker = !app.Options.Marker }));
         string[] names = ["薄荷绿", "紫罗兰", "杏橙色"];
@@ -45,15 +45,18 @@ sealed class SettingsWindow : GlassWindow
         align.Add(AddButton("居中", new(324, 338, 82, 32), () => app.Change(app.Options with { Centered = true })));
         layout = AddSwitch("智能排版", 385, () => app.Change(app.Options with { SmartLayout = !app.Options.SmartLayout }));
         pin = AddSwitch("译文窗口置顶", 433, () => app.Change(app.Options with { Pinned = !app.Options.Pinned }));
+        glossary = AddSwitch("动态术语表", 497, () => app.Change(app.Options with { Glossary = !app.Options.Glossary }));
+        glossary.Left = 150;
+        context = AddSwitch("上下文记忆", 497, () => app.Change(app.Options with { ContextMemory = !app.Options.ContextMemory }));
         string[] modes = ["省电", "均衡", "流畅"];
         for (int i = 0; i < modes.Length; i++)
         {
             int index = i;
-            speeds.Add(AddButton(modes[i], new(190 + i * 74, 497, 68, 33),
+            speeds.Add(AddButton(modes[i], new(190 + i * 74, 537, 68, 33),
                 () => app.Change(app.Options with { Speed = index })));
         }
-        AddButton("恢复默认", new(24, 548, 96, 32), () => app.Change(new Preferences()));
-        AddButton("完成", new(326, 548, 80, 32), Close).Selected = true;
+        AddButton("恢复默认", new(24, 588, 96, 32), () => app.Change(new Preferences()));
+        AddButton("完成", new(326, 588, 80, 32), Close).Selected = true;
         RefreshValues();
     }
 
@@ -88,6 +91,8 @@ sealed class SettingsWindow : GlassWindow
         marker.Selected = p.Marker;
         pin.Selected = p.Pinned;
         layout.Selected = p.SmartLayout;
+        glossary.Selected = p.Glossary;
+        context.Selected = p.ContextMemory;
         smaller.Enabled = p.FontSize > 10;
         bigger.Enabled = p.FontSize < 24;
         for (int i = 0; i < colors.Count; i++) colors[i].Selected = p.Accent == i;
@@ -144,10 +149,12 @@ sealed class SettingsWindow : GlassWindow
         Label("智能排版", 376);
         DrawText(g, "清理多余空格，长段落按句分行", small, Muted, 22, 399, 316, 20);
         Label("译文窗口置顶", 433);
-        Section("性能", 467);
-        Label("采样速度", 500);
-        if (warning != null) DrawText(g, warning, small, Color.Salmon, 121, 549, 204, 30);
-        else DrawText(g, "更改自动保存", small, Muted, 185, 549, 140, 30);
+        Section("翻译与性能", 467);
+        DrawText(g, "动态术语表", Font, ForeColor, 22, 497, 126, 26);
+        DrawText(g, "上下文记忆", Font, ForeColor, 232, 497, 126, 26);
+        Label("采样速度", 540);
+        if (warning != null) DrawText(g, warning, small, Color.Salmon, 121, 589, 204, 30);
+        else DrawText(g, "更改自动保存", small, Muted, 185, 589, 140, 30);
     }
 
     protected override void Dispose(bool disposing)

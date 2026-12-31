@@ -10,7 +10,7 @@ sealed class WatchSession
     readonly Dictionary<CacheKey, string> cache = new();
     readonly Queue<CacheKey> order = new();
     TranslationRules rules = new();
-    SubtitleHistory history = new();
+    SubtitleHistory? history;
     Task worker = Task.CompletedTask;
     CancellationTokenSource? active;
     Ocr? ocr;
@@ -19,7 +19,7 @@ sealed class WatchSession
     public volatile int Speed = 1;
     public bool Running => active != null;
 
-    public void Start(Rectangle region, Action<WatchUpdate> display)
+    public void Start(Rectangle region, Preferences options, Action<WatchUpdate> display)
     {
         Pause();
         active = new CancellationTokenSource();
@@ -35,6 +35,7 @@ sealed class WatchSession
             try
             {
                 token.ThrowIfCancellationRequested();
+                ResetArea(options);
                 await MonitorArea(region, progress, token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -71,23 +72,23 @@ sealed class WatchSession
             translator = null;
             ocr?.Dispose();
             ocr = null;
+            history = null;
             cache.Clear();
             order.Clear();
         });
         return worker;
     }
 
-    internal void ResetArea()
+    internal void ResetArea(Preferences options)
     {
-        rules = TranslationRules.Load();
-        history = new();
+        history = options.ContextMemory ? new() : null;
+        rules = options.Glossary ? TranslationRules.Load() : new();
         cache.Clear();
         order.Clear();
     }
 
     async Task MonitorArea(Rectangle region, IProgress<WatchUpdate> progress, CancellationToken token)
     {
-        ResetArea();
         string previous = "";
         ocr ??= new Ocr();
         token.ThrowIfCancellationRequested();
@@ -142,7 +143,7 @@ sealed class WatchSession
     internal async Task TranslateAsync(TextBlock[] source, IProgress<WatchUpdate> progress, CancellationToken token, bool growing = false)
     {
         if (growing) await Task.Delay(Speed switch { 0 => 240, 2 => 150, _ => 200 }, token);
-        string context = history.Context(source, Environment.TickCount64);
+        string context = history?.Context(source, Environment.TickCount64) ?? "";
         if (source.Length == 0)
         {
             progress.Report(new("等待文字", ""));
@@ -179,7 +180,7 @@ sealed class WatchSession
         }
         token.ThrowIfCancellationRequested();
         if (source.Length == 1 && blocks[0] != source[0].Text)
-            history.Remember(source[0], Environment.TickCount64);
+            history?.Remember(source[0], Environment.TickCount64);
         progress.Report(new("监控中", string.Join(Environment.NewLine, blocks)));
     }
 }

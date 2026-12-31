@@ -10,6 +10,8 @@ sealed record Preferences
     public bool Pinned { get; init; } = true;
     public bool SmartLayout { get; init; } = true;
     public bool Centered { get; init; }
+    public bool Glossary { get; init; }
+    public bool ContextMemory { get; init; }
     public int FontSize { get; init; } = 12;
     public int Speed { get; init; } = 1;
     public Keys Shortcut { get; init; } = Keys.Control | Keys.Alt | Keys.S;

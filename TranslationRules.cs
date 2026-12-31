@@ -15,10 +15,11 @@ sealed class TranslationRules
     {
         var rules = new TranslationRules();
         var path = Path.Combine(AppContext.BaseDirectory, "glossary.json");
-        if (!File.Exists(path)) return rules;
         try
         {
-            var entries = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path));
+            using var input = File.Exists(path) ? File.OpenRead(path) :
+                typeof(TranslationRules).Assembly.GetManifestResourceStream("glossary.json")!;
+            var entries = JsonSerializer.Deserialize<Dictionary<string, string>>(input);
             if (entries != null)
                 foreach (var (key, value) in entries)
                     if (key.Trim().Length is > 0 and <= 80 && value?.Trim().Length is > 0 and <= 80

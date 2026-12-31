@@ -34,7 +34,12 @@ Check(history.Context([new("Save"), new("Exit")], 15500) == "" &&
       history.Context([new("You nailed it!")], 15600) == "", "menu resets history");
 
 var session = new WatchSession();
-session.ResetArea();
+var defaults = new Preferences();
+Check(!defaults.Glossary && !defaults.ContextMemory, "optional rules off by default");
+using (var icon = TrayApp.CreateIcon())
+using (var image = icon.ToBitmap())
+    Check(image.GetPixel(0, 0).ToArgb() == Color.White.ToArgb(), "white tray background");
+session.ResetArea(defaults);
 var sink = new Sink();
 using (var cancel = new CancellationTokenSource())
 {
@@ -57,6 +62,12 @@ try
         Check(!string.IsNullOrWhiteSpace(sink.Text), "non-empty");
     }
 
+    await Show(new TextBlock("Load Game"));
+    session.ResetArea(defaults with { Glossary = true });
+    await Show(new TextBlock("Load Game"));
+    Check(sink.Text == "读取存档", "enabled glossary");
+    session.ResetArea(defaults with { ContextMemory = true });
+    await Show(new TextBlock("Load Game"));
     await Show(new TextBlock("Hello world!"));
     await Show(new TextBlock("I just won the competition!"));
     await Show(new TextBlock("You nailed it!"));
