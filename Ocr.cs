@@ -146,20 +146,29 @@ sealed class Ocr : IDisposable
 
     // The detector shrinks text regions before recognition. Check the actual
     // glyph contrast at the crop edge, not just the padded bounding box.
-    static bool EdgeHasInk(Bitmap frame, Rectangle box, int x)
+    internal static bool EdgeHasInk(Bitmap frame, Rectangle box, int x)
     {
-        // The last pixel can be blank between two clipped characters.
-        for (int offset = 0; offset < Math.Min(2, frame.Width); offset++)
+        // A glyph next to a blank outer column is still fully visible. Require
+        // a stroke that reaches the boundary and continues into the selection.
+        if (frame.Width < 3) return false;
+        int step = x == 0 ? 1 : -1;
+        int Light(int column, int y)
         {
-            int low = 1020, high = 0;
-            for (int y = box.Top + box.Height / 6; y < box.Bottom - box.Height / 6; y++)
-            {
-                Color c = frame.GetPixel(x == 0 ? offset : x - offset, y);
-                int light = c.R + 2 * c.G + c.B;
-                low = Math.Min(low, light);
-                high = Math.Max(high, light);
-                if (high - low >= 4 * 36) return true;
-            }
+            var c = frame.GetPixel(column, y);
+            return c.R + 2 * c.G + c.B;
+        }
+        int background = Light(x, box.Top);
+        if (Math.Abs(background - Light(x, box.Bottom - 1)) > 4 * 36) return false;
+        int stroke = 0;
+        for (int y = box.Top + box.Height / 6; y < box.Bottom - box.Height / 6; y++)
+        {
+            int delta = Light(x, y) - background;
+            if (Math.Abs(delta) >= 4 * 60 &&
+                Math.Abs(Light(x + step, y) - background - delta) < 4 * 60 &&
+                (Light(x + 2 * step, y) - background) * Math.Sign(delta) >= 4 * 36)
+                stroke++;
+            else stroke = 0;
+            if (stroke >= 2) return true;
         }
         return false;
     }
@@ -214,15 +223,20 @@ sealed class Ocr : IDisposable
         return GroupLines(lines, frame.Width);
     }
 
-    internal static TextBlock[] GroupLines(IEnumerable<(Rectangle Bounds, TextBlock Block)> lines, int frameWidth = 0)
+    internal static TextBlock[] GroupLines(IReadOnlyList<(Rectangle Bounds, TextBlock Block)> lines, int frameWidth = 0)
     {
+        if (lines.Count == 0) return [];
+        // The user may include large margins around the actual text column.
+        int columnWidth = lines.Max(line => line.Bounds.Width);
         var result = new List<TextBlock>();
         Rectangle previous = default;
         foreach (var (current, block) in lines)
         {
             int height = Math.Min(previous.Height, current.Height);
             int gap = current.Top - previous.Bottom;
-            bool filled = frameWidth > 0 && previous.Right >= frameWidth - height;
+            bool filled = previous.Width >= columnWidth * 0.9 ||
+                (frameWidth > 0 && previous.Right >= frameWidth - height);
+            bool prose = filled && previous.Width >= height * 5;
             bool aligned = (Math.Abs(current.Left - previous.Left) <= height
                 || Math.Abs(current.Left + current.Right - previous.Left - previous.Right) <= height)
                 && Math.Abs(previous.Height - current.Height) <= height / 2
@@ -238,18 +252,28 @@ sealed class Ocr : IDisposable
             var last = result[^1];
             string a = last.Text, b = block.Text;
             string? joined = null;
-            if (char.IsAsciiLetterLower(b[0]) && !Regex.IsMatch(a, @"^(?:[-*•]|\d+[.)])\s"))
+            if (char.IsAsciiLetter(b[0]) && !Regex.IsMatch(a, @"^(?:[-*•]|\d+[.)])\s"))
             {
-                if (a.Length > 1 && a.EndsWith('-') && char.IsAsciiLetter(a[^2]))
+                bool lower = char.IsAsciiLetterLower(b[0]);
+                bool unfinished = a.EndsWith(',') || Regex.IsMatch(a,
+                    @"(?i)\s(a|an|the|to|of|in|for|and|or|with|is|are|was|were|that|when|because|would|could|should)$");
+                bool sentence = prose && char.IsAsciiLetter(a[^1]) && a.Contains(' ') &&
+                    ((lower && a.Count(c => c == ' ') >= 4) ||
+                     ((lower || a.Count(c => c == ' ') >= 2) && Regex.IsMatch(b, @"[.!?]$")));
+                if (lower && a.Length > 1 && a.EndsWith('-') && char.IsAsciiLetter(a[^2]))
                     joined = a[..^1] + b;
-                else if (a.EndsWith(',') || Regex.IsMatch(a, @"(?i)\s(a|an|the|to|of|in|for|and|or|with|is|are|was|were|that|when|because|would|could|should)$")
-                    || (filled && a.Count(c => c == ' ') >= 4 && char.IsAsciiLetter(a[^1])))
+                else if ((lower && unfinished) || sentence)
                     joined = a + " " + b;
             }
-            else if (Regex.IsMatch(b, @"^[ぁ-ヿ一-鿿]") &&
-                (a.EndsWith('、') || (a.LastIndexOf('「') > a.LastIndexOf('」') && b.Contains('」'))
-                || (filled && a.Length >= 6 && Regex.IsMatch(a, @"[をがでとにはのへも]$"))))
-                joined = a + b;
+            else if (Regex.IsMatch(b, @"^[ぁ-ヿ一-鿿]"))
+            {
+                // Japanese can wrap inside a word, even before a very short final row.
+                bool quote = a.LastIndexOf('「') > a.LastIndexOf('」') && b.Contains('」');
+                bool particle = filled && a.Length >= 6 && Regex.IsMatch(a, @"[をがでとにはのへも]$");
+                bool wrapped = prose && a.Length >= 10 && Regex.IsMatch(a, @"[ぁ-ん]") &&
+                    Regex.IsMatch(a, @"[ぁ-ヿ一-鿿]$") && !Regex.IsMatch(a, @"(?:です|ます|ました)$");
+                if (a.EndsWith('、') || quote || particle || wrapped) joined = a + b;
+            }
 
             if (joined == null) result.Add(block);
             else result[^1] = new(joined, last.CutLeft, block.CutRight);

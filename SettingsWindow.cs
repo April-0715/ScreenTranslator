@@ -52,7 +52,7 @@ sealed class SettingsWindow : GlassWindow
         for (int i = 0; i < modes.Length; i++)
         {
             int index = i;
-            speeds.Add(AddButton(modes[i], new(190 + i * 74, 537, 68, 33),
+            speeds.Add(AddButton(modes[i], new(190 + i * 74, 547, 68, 33),
                 () => app.Change(app.Options with { Speed = index })));
         }
         AddButton("恢复默认", new(24, 588, 96, 32), () => app.Change(new Preferences()));
@@ -152,7 +152,8 @@ sealed class SettingsWindow : GlassWindow
         Section("翻译与性能", 467);
         DrawText(g, "动态术语表", Font, ForeColor, 22, 497, 126, 26);
         DrawText(g, "上下文记忆", Font, ForeColor, 232, 497, 126, 26);
-        Label("采样速度", 540);
+        DrawText(g, "开启或关闭上下文记忆都会清空上下文缓存", small, Muted, 22, 523, 384, 21);
+        Label("采样速度", 550);
         if (warning != null) DrawText(g, warning, small, Color.Salmon, 121, 589, 204, 30);
         else DrawText(g, "更改自动保存", small, Muted, 185, 589, 140, 30);
     }

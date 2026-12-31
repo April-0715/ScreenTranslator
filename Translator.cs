@@ -86,14 +86,14 @@ sealed class Translator : IDisposable
         await Start(token);
         bool cutStart = Regex.IsMatch(source, @"^(?:…|\.{2,}|。{2,})");
         bool cutEnd = Regex.IsMatch(source, @"(?:…|\.{2,}|。{2,}|—)$");
-        // PLaMo treats system text as reference material. Keep the fragment
-        // markers in the input and stop at the first output line.
+        // A single OCR block can translate to several lines. Let the model
+        // finish the entire block, including any text after a newline.
         using var response = await http.PostAsJsonAsync("v1/chat/completions", new
         {
             model = "plamo-3-translate",
             messages = new[] { new { role = "user", content = source } },
             chat_template_kwargs = rules.Options(source, context),
-            temperature = 0, stop = new[] { "\n" },
+            temperature = 0,
             max_tokens = Math.Clamp(source.Length * 3, 48, 768)
         }, token);
         if (!response.IsSuccessStatusCode)

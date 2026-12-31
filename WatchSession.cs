@@ -51,6 +51,13 @@ sealed class WatchSession
                 };
                 progress.Report(new("已暂停", message, true));
             }
+            finally
+            {
+                // A paused session must not retain context when settings change.
+                history = null;
+                cache.Clear();
+                order.Clear();
+            }
         });
     }
 

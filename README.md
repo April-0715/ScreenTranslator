@@ -29,7 +29,7 @@ Windows 托盘工具。框选一块屏幕区域，持续识别横排英文和日
 | 译文显示 | 默认 12 pt，可调范围 10–24 pt，左对齐或居中，可切换置顶 |
 | 智能排版 | 清理汉字与中文标点间的多余空格，在长段落的句末分行。关闭后可查看原始译文 |
 | 动态术语表 | 默认关闭。开启后使用内置词条或同目录的自定义词表 |
-| 上下文记忆 | 默认关闭。开启后参考最近的相关原文，关闭时清空上下文 |
+| 上下文记忆 | 默认关闭。开启或关闭都会清空上下文缓存。监控中切换会重新翻译当前选区 |
 | 采样速度 | 均衡为默认，省电将采样间隔加倍，流畅将目标间隔缩短至 120 ms。实际频率取决于 OCR 耗时 |
 
 译文小窗、设置、托盘菜单和提示框使用深色磨砂玻璃、白色文字和薄荷绿控件。按钮和开关即时切换状态，无过渡动画。磨砂背景由 Windows 桌面合成器绘制，程序只为 OCR 截取选区画面。磨砂效果受系统版本、透明效果和高对比度设置影响。
@@ -61,10 +61,11 @@ Windows 托盘工具。框选一块屏幕区域，持续识别横排英文和日
 | `ScreenTranslator-12pt-v1.1.0` | 默认 12 pt、去黑边、分行和裁切处理 |
 | `ScreenTranslator-Smart-v1.2.0` | 上下文记忆、术语表、译文校验 |
 | `ScreenTranslator-Portable-v1.3.0` | 术语表和上下文独立开关、白底托盘图标、单文件与下载脚本 |
+| `ScreenTranslator-Portable-v1.3.1` | 明示开关清空上下文缓存，修复日文词中换行、边缘误判和译文遇换行被截断 |
 
 ## 从源码构建
 
-发布新版本前更新 `ScreenTranslator.csproj` 的 `Version`，或在构建命令中传入 `-p:Version=1.3.1`。默认输出到仓库同级的 `release` 目录下，目录后缀与程序版本由同一个值生成。同版本重复发布会更新原目录。
+发布新版本前更新 `ScreenTranslator.csproj` 的 `Version`，或在构建命令中传入 `-p:Version=1.3.2`。默认输出到仓库同级的 `release` 目录下，目录后缀与程序版本由同一个值生成。同版本重复发布会更新原目录。
 
 使用 .NET 10 SDK 在仓库根目录运行 `dotnet publish -c Release -r win-x64 -p:Portable=true` 可生成上面的双文件便携包。请使用独立的空输出目录，避免混入旧版文件。便携包不会包含本机的 `paths.local.json`。安装模型后，可在 8081 空闲时运行 `.\ScreenTranslator.exe --check | Out-Host`，加载 OCR 并用固定短句测试翻译，退出码 0 表示成功。
 
@@ -84,10 +85,10 @@ foreach ($kind in 'det', 'rec') {
 dotnet publish -c Release -r win-x64 --self-contained true
 ~~~
 
-构建会自动复制 OCR 文件。再从下表下载 PLaMo 和 llama.cpp，按以下目录放置，最后运行 ../release/ScreenTranslator-v1.3.0/ScreenTranslator.exe。
+构建会自动复制 OCR 文件。再从下表下载 PLaMo 和 llama.cpp，按以下目录放置，最后运行 ../release/ScreenTranslator-v1.3.1/ScreenTranslator.exe。
 
 ~~~text
-../release/ScreenTranslator-v1.3.0/
+../release/ScreenTranslator-v1.3.1/
 ├── ScreenTranslator.exe
 ├── glossary.json
 ├── llama.cpp/

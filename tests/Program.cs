@@ -14,6 +14,36 @@ static string Group(string a, string b, bool cut = false, int y = 48)
 
 Check(Group("New Game", "Load Game") == "New Game|Load Game", "menu");
 Check(Group("new game", "load game") == "new game|load game", "lowercase menu");
+Check(Group("Please select", "a folder.") == "Please select a folder.", "short wrapped sentence");
+Check(Group("I thought", "you knew.") == "I thought you knew.", "wrapped pronoun");
+Check(Group("Save changes.", "open settings") == "Save changes.|open settings", "sentence boundary");
+Check(Group("You can choose", "English or Japanese.") == "You can choose English or Japanese.", "capitalized continuation");
+Check(Group("Please wait", "Loading files") == "Please wait|Loading files", "status rows");
+Check(Group("Open Settings", "Want to continue?") == "Open Settings|Want to continue?", "menu and prompt");
+Check(Group("前の文章はここで終わります。", "次の文章です。") == "前の文章はここで終わります。|次の文章です。", "Japanese sentence boundary");
+Check(Group("今日は天気が良いので", "散歩に行きます。") == "今日は天気が良いので散歩に行きます。", "Japanese wrap");
+var prose = Ocr.GroupLines([
+    (new(11, 6, 757, 23), new("波のように寄せては返し、い")),
+    (new(11, 34, 364, 24), new("つしか遠い場所へ。")),
+    (new(11, 79, 757, 21), new("風の音を聞きながら、私はその前")),
+    (new(11, 106, 757, 23), new("に座った。夏の日々はもうずい")),
+    (new(10, 134, 78, 25), new("ぶん遠い。")),
+    (new(11, 178, 698, 24), new("庭の柿の木が実をつけている。")),
+    (new(11, 222, 757, 24), new("風景を見ながら記憶とい")),
+    (new(13, 251, 755, 23), new("うものを胸にしまって、また歩き出")),
+    (new(11, 277, 76, 26), new("すために。"))], 820);
+Check(prose.Length == 4 && prose[0].Text.Contains("いつしか") && prose[1].Text.Contains("その前に")
+    && prose[1].Text.EndsWith("ずいぶん遠い。") && prose[3].Text.Contains("というもの")
+    && prose[3].Text.EndsWith("歩き出すために。"), "nine visual rows, four Japanese paragraphs");
+using (var edge = new Bitmap(100, 30))
+using (var g = Graphics.FromImage(edge))
+{
+    g.Clear(Color.White);
+    g.FillRectangle(Brushes.Black, 94, 10, 5, 4);
+    Check(!Ocr.EdgeHasInk(edge, new(0, 0, 100, 30), 99), "one pixel of whitespace is not clipping");
+    g.FillRectangle(Brushes.Black, 99, 10, 1, 4);
+    Check(Ocr.EdgeHasInk(edge, new(0, 0, 100, 30), 99), "stroke crosses edge");
+}
 Check(Group("I never thought that", "we would meet again.") == "I never thought that we would meet again.", "wrap");
 Check(Group("transla-", "tion") == "translation", "hyphenation");
 Check(Group("This is a", "word", true) == "This is a|word", "clipped");
@@ -80,7 +110,8 @@ try
     foreach (var lines in new[] { new[] { "New Game", "Load Game", "Settings" },
         new[] { "I never thought that", "we would meet again." }, new[] { "Please select a folder" } })
     {
-        using var frame = new Bitmap(lines.Length == 1 ? 280 : 450, lines.Length * 48 + 12);
+        // Cut through a stroke, not through the blank column between letters.
+        using var frame = new Bitmap(lines.Length == 1 ? 277 : 450, lines.Length * 48 + 12);
         using (var g = Graphics.FromImage(frame))
         {
             g.Clear(Color.White);
