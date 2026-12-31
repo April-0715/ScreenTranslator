@@ -69,7 +69,7 @@ sealed class Translator : IDisposable
         throw new TimeoutException("PLaMo 启动超时");
     }
 
-    public async Task<string> Translate(TextBlock block, CancellationToken token)
+    public async Task<string> Translate(TextBlock block, TranslationRules rules, string context, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         // A partial word can look like a different word ("but" from "button").
@@ -92,7 +92,7 @@ sealed class Translator : IDisposable
         {
             model = "plamo-3-translate",
             messages = new[] { new { role = "user", content = source } },
-            chat_template_kwargs = new { target_lang = "zh-hans" },
+            chat_template_kwargs = rules.Options(source, context),
             temperature = 0, stop = new[] { "\n" },
             max_tokens = Math.Clamp(source.Length * 3, 48, 768)
         }, token);
@@ -102,7 +102,7 @@ sealed class Translator : IDisposable
         var choice = json!.RootElement.GetProperty("choices")[0];
         var text = choice.GetProperty("message").GetProperty("content").GetString()?.Trim();
         // A failed fragment must not pause monitoring or discard the other rows.
-        if (string.IsNullOrEmpty(text) ||
+        if (string.IsNullOrEmpty(text) || !TranslationRules.Valid(source, text) ||
             (choice.TryGetProperty("finish_reason", out var reason) && reason.GetString() == "length"))
             return block.Text;
         if (left.Length > 0) text = "…" + left + " " + text.TrimStart('…', '.', '。');

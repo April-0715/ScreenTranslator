@@ -142,17 +142,22 @@ sealed class Ocr : IDisposable
 
     // The detector shrinks text regions before recognition. Check the actual
     // glyph contrast at the crop edge, not just the padded bounding box.
-    bool EdgeHasInk(int width, int x)
+    static bool EdgeHasInk(Bitmap frame, Rectangle box, int x)
     {
-        int low = 1020, high = 0;
-        for (int y = 8; y < 40; y++)
+        // The last pixel can be blank between two clipped characters.
+        for (int offset = 0; offset < Math.Min(2, frame.Width); offset++)
         {
-            int i = (y * width + x) * 4;
-            int light = pixels[i] + 2 * pixels[i + 1] + pixels[i + 2];
-            low = Math.Min(low, light);
-            high = Math.Max(high, light);
+            int low = 1020, high = 0;
+            for (int y = box.Top + box.Height / 6; y < box.Bottom - box.Height / 6; y++)
+            {
+                Color c = frame.GetPixel(x == 0 ? offset : x - offset, y);
+                int light = c.R + 2 * c.G + c.B;
+                low = Math.Min(low, light);
+                high = Math.Max(high, light);
+                if (high - low >= 4 * 36) return true;
+            }
         }
-        return high - low >= 4 * 48;
+        return false;
     }
 
     public TextBlock[] Read(Bitmap frame, CancellationToken token)
@@ -198,14 +203,14 @@ sealed class Ocr : IDisposable
                 string value = Regex.Replace(line.ToString().Trim(), @"\s+", " ");
                 if (value.Length > 0)
                     lines.Add((box, new TextBlock(value,
-                        box.Left == 0 && EdgeHasInk(width, 0) && char.IsLetterOrDigit(value[0]),
-                        box.Right == frame.Width && EdgeHasInk(width, width - 1) && char.IsLetterOrDigit(value[^1]))));
+                        box.Left <= 2 && char.IsLetter(value[0]) && EdgeHasInk(frame, box, 0),
+                        frame.Width - box.Right <= 2 && char.IsLetter(value[^1]) && EdgeHasInk(frame, box, frame.Width - 1))));
             }
         }
-        return GroupLines(lines);
+        return GroupLines(lines, frame.Width);
     }
 
-    internal static TextBlock[] GroupLines(IEnumerable<(Rectangle Bounds, TextBlock Block)> lines)
+    internal static TextBlock[] GroupLines(IEnumerable<(Rectangle Bounds, TextBlock Block)> lines, int frameWidth = 0)
     {
         var result = new List<TextBlock>();
         Rectangle previous = default;
@@ -213,9 +218,11 @@ sealed class Ocr : IDisposable
         {
             int height = Math.Min(previous.Height, current.Height);
             int gap = current.Top - previous.Bottom;
-            bool aligned = Math.Abs(current.Left - previous.Left) <= height
+            bool filled = frameWidth > 0 && previous.Right >= frameWidth - height;
+            bool aligned = (Math.Abs(current.Left - previous.Left) <= height
+                || Math.Abs(current.Left + current.Right - previous.Left - previous.Right) <= height)
                 && Math.Abs(previous.Height - current.Height) <= height / 2
-                && gap >= -height / 3 && gap <= height / 2;
+                && gap >= -height / 3 && gap <= height * 2 / 3;
             previous = current;
             if (result.Count == 0 || !aligned || block.CutLeft || result[^1].CutRight)
             {
@@ -227,15 +234,17 @@ sealed class Ocr : IDisposable
             var last = result[^1];
             string a = last.Text, b = block.Text;
             string? joined = null;
-            if (char.IsAsciiLetterLower(b[0]))
+            if (char.IsAsciiLetterLower(b[0]) && !Regex.IsMatch(a, @"^(?:[-*•]|\d+[.)])\s"))
             {
                 if (a.Length > 1 && a.EndsWith('-') && char.IsAsciiLetter(a[^2]))
                     joined = a[..^1] + b;
-                else if (a.EndsWith(',') || Regex.IsMatch(a, @"(?i)\b(a|an|the|to|of|in|for|and|or|with|is|are|was|were)$")
-                    || (a.Count(c => c == ' ') >= 4 && char.IsAsciiLetter(a[^1])))
+                else if (a.EndsWith(',') || Regex.IsMatch(a, @"(?i)\s(a|an|the|to|of|in|for|and|or|with|is|are|was|were|that|when|because|would|could|should)$")
+                    || (filled && a.Count(c => c == ' ') >= 4 && char.IsAsciiLetter(a[^1])))
                     joined = a + " " + b;
             }
-            else if (a.EndsWith('、') && Regex.IsMatch(b, @"^[ぁ-ヿ一-鿿]"))
+            else if (Regex.IsMatch(b, @"^[ぁ-ヿ一-鿿]") &&
+                (a.EndsWith('、') || (a.LastIndexOf('「') > a.LastIndexOf('」') && b.Contains('」'))
+                || (filled && a.Length >= 6 && Regex.IsMatch(a, @"[をがでとにはのへも]$"))))
                 joined = a + b;
 
             if (joined == null) result.Add(block);

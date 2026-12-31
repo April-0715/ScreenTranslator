@@ -6,8 +6,11 @@ record WatchUpdate(string Status, string? Text = null, bool Failed = false);
 sealed class WatchSession
 {
     const int CacheLimit = 64;
-    readonly Dictionary<TextBlock, string> cache = new();
-    readonly Queue<TextBlock> order = new();
+    readonly record struct CacheKey(TextBlock Block, string Context);
+    readonly Dictionary<CacheKey, string> cache = new();
+    readonly Queue<CacheKey> order = new();
+    TranslationRules rules = new();
+    SubtitleHistory history = new();
     Task worker = Task.CompletedTask;
     CancellationTokenSource? active;
     Ocr? ocr;
@@ -74,8 +77,18 @@ sealed class WatchSession
         return worker;
     }
 
+    internal void ResetArea()
+    {
+        rules = TranslationRules.Load();
+        history = new();
+        cache.Clear();
+        order.Clear();
+    }
+
     async Task MonitorArea(Rectangle region, IProgress<WatchUpdate> progress, CancellationToken token)
     {
+        ResetArea();
+        string previous = "";
         ocr ??= new Ocr();
         token.ThrowIfCancellationRequested();
         using var capture = new ScreenCapture(region);
@@ -107,7 +120,10 @@ sealed class WatchSession
                     await CancelPending();
                     token.ThrowIfCancellationRequested();
                     request = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    pending = TranslateAsync(line, progress, request.Token);
+                    string current = line.Length == 1 ? line[0].Text : "";
+                    bool growing = line.Length == 1 && SubtitleHistory.Growing(previous, line[0]);
+                    previous = current;
+                    pending = TranslateAsync(line, progress, request.Token, growing);
                 }
                 if (pending.IsFaulted || pending.IsCanceled) await pending;
                 int interval = Speed switch
@@ -123,8 +139,10 @@ sealed class WatchSession
         finally { await CancelPending(); }
     }
 
-    async Task TranslateAsync(TextBlock[] source, IProgress<WatchUpdate> progress, CancellationToken token)
+    internal async Task TranslateAsync(TextBlock[] source, IProgress<WatchUpdate> progress, CancellationToken token, bool growing = false)
     {
+        if (growing) await Task.Delay(Speed switch { 0 => 240, 2 => 150, _ => 200 }, token);
+        string context = history.Context(source, Environment.TickCount64);
         if (source.Length == 0)
         {
             progress.Report(new("等待文字", ""));
@@ -136,12 +154,13 @@ sealed class WatchSession
         {
             token.ThrowIfCancellationRequested();
             var block = source[i];
-            if (!block.Text.Any(char.IsLetter))
+            if (rules.Direct(block) is string direct)
             {
-                blocks[i] = block.Text;
+                blocks[i] = direct;
                 continue;
             }
-            if (cache.TryGetValue(block, out var cached))
+            var key = new CacheKey(block, context);
+            if (cache.TryGetValue(key, out var cached))
             {
                 blocks[i] = cached;
                 continue;
@@ -152,12 +171,15 @@ sealed class WatchSession
                 announced = true;
             }
             translator ??= new Translator();
-            blocks[i] = await translator.Translate(block, token);
+            blocks[i] = await translator.Translate(block, rules, context, token);
             token.ThrowIfCancellationRequested();
             if (cache.Count == CacheLimit) cache.Remove(order.Dequeue());
-            order.Enqueue(block);
-            cache.Add(block, blocks[i]);
+            order.Enqueue(key);
+            cache.Add(key, blocks[i]);
         }
+        token.ThrowIfCancellationRequested();
+        if (source.Length == 1 && blocks[0] != source[0].Text)
+            history.Remember(source[0], Environment.TickCount64);
         progress.Report(new("监控中", string.Join(Environment.NewLine, blocks)));
     }
 }
